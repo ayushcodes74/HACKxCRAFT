@@ -22,7 +22,7 @@ export function HealthInsuranceCard() {
             </div>
             <div className="hic-brand-text">
               <span className="hic-heading">HEALTH INSURANCE</span>
-              <span className="hic-subbrand">ArogyaNav CareShield</span>
+              <span className="hic-subbrand">Arogya CareShield</span>
             </div>
           </div>
           <span className="hic-badge">CASHLESS</span>
@@ -38,7 +38,7 @@ export function HealthInsuranceCard() {
             </div>
             <div className="hic-policy">
               <span className="hic-label">POLICY NUMBER</span>
-              <strong className="hic-policy-num">ANV-HLT-2026-849201</strong>
+              <strong className="hic-policy-num">ARG-HLT-2026-849201</strong>
             </div>
           </div>
 
@@ -72,7 +72,7 @@ export function MedicalTablet() {
               <div className="htab-logo">
                 <span className="htab-cross">+</span>
                 <div>
-                  <strong>ArogyaNav</strong>
+                  <strong>Arogya</strong>
                   <small>Healthcare Dashboard</small>
                 </div>
               </div>

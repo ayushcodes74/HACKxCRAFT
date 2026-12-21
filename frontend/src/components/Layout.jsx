@@ -6,7 +6,8 @@ const TABS = [
   { id: "plans", label: "3. Family & Plans" },
   { id: "costs", label: "4. Cost & Coverage" },
   { id: "ocr", label: "5. Upload & Meds" },
-  { id: "emergency", label: "6. Emergency" },
+  { id: "guard", label: "6. Safety & Bill Guard" },
+  { id: "emergency", label: "7. Emergency" },
 ];
 
 export default function Layout({
@@ -22,22 +23,9 @@ export default function Layout({
   auth,
   isRealAuth,
   onOpenAuth,
-  onGlobalSearch,
-  onGlobalVoice,
   children,
 }) {
   const [locMsg, setLocMsg] = useState("");
-  const [searchText, setSearchText] = useState("");
-
-  const handleSearchSubmit = (e) => {
-    e.preventDefault();
-    const trimmed = searchText.trim();
-    if (!trimmed) {
-      onGlobalVoice?.();
-      return;
-    }
-    onGlobalSearch?.(trimmed);
-  };
 
   const handleUseLocation = () => {
     setLocMsg("");
@@ -66,9 +54,9 @@ export default function Layout({
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <div className="brand-mark">AN</div>
+          <div className="brand-mark">A</div>
           <div>
-            <h1>ArogyaNav</h1>
+            <h1>Arogya</h1>
             <p>Healthcare Cost, Coverage, Diagnostics &amp; Care Navigator</p>
           </div>
         </div>
@@ -170,42 +158,10 @@ export default function Layout({
         </div>
       </div>
 
-      <div className="global-search-bar">
-        <form className="global-search-form" onSubmit={handleSearchSubmit}>
-          <div className="global-search-wrap">
-            <input
-              id="global-health-search"
-              name="global_health_search"
-              type="text"
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              placeholder="Describe your health problem, hospital, cost, or speak via mic (EN / हिंदी / Hinglish)..."
-              aria-label="Global health search"
-            />
-            <button
-              type="button"
-              className="global-mic-btn"
-              onClick={() => onGlobalVoice?.()}
-              title="Open Wispr-Flow Voice Assistant"
-              aria-label="Speak your health query"
-            >
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#043b27" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" x2="12" y1="19" y2="22" />
-              </svg>
-            </button>
-          </div>
-          <button type="submit" className="btn btn-lime">
-            {searchText.trim() ? "Search" : "Voice AI"}
-          </button>
-        </form>
-      </div>
-
       <main className="main-content">{children}</main>
 
       <footer className="app-footer">
-        ArogyaNav — Indicative healthcare navigation using synthetic demo &amp; curated public records. Always verify coverage, stock, and clinical advice with providers.
+        Arogya — Indicative healthcare navigation using synthetic demo &amp; curated public records. Always verify coverage, stock, and clinical advice with providers.
       </footer>
     </div>
   );

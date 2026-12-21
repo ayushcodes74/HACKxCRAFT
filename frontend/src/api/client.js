@@ -1,5 +1,5 @@
 /**
- * Unified API client & display helpers for ArogyaNav FastAPI backend.
+ * Unified API client & display helpers for Arogya FastAPI backend.
  * Unwraps the standard { data, meta, error } envelope and surfaces clear errors.
  */
 

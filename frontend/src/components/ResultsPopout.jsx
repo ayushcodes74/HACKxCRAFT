@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiFetch,
   buildMapsUrl,
@@ -18,6 +18,145 @@ const POPOUT_POLICIES = [
   { id: "private_floater_demo", label: "Private Floater" },
 ];
 
+const QUICK_PROMPTS = {
+  hinglish: [
+    "mujhe bukhar aur khasi hai",
+    "knee pain hai sasta hospital batao bhopal me",
+    "kya pmjay surgery cover karta hai?",
+    "CBC Rs. 1400\nAugmentin 625 Rs. 520",
+  ],
+  en: [
+    "I have cough",
+    "I have knee pain, compare hospitals & cost",
+    "Does Ayushman Bharat cover surgery?",
+    "Chest pain and breathlessness",
+    "Garlic cures dengue in 24 hours",
+    "CBC Rs. 1400\nAugmentin 625 Rs. 520",
+  ],
+  hi: [
+    "मुझे खांसी है",
+    "मेरे घुटने में दर्द है, सबसे अच्छा अस्पताल बताएं",
+    "क्या आयुष्मान भारत इलाज कवर करता है?",
+    "क्या लहसुन से डेंगू जड़ से ठीक हो जाता है?",
+  ],
+};
+
+const LANG_OPTIONS = [
+  { id: "hinglish", label: "Hinglish" },
+  { id: "en", label: "English" },
+  { id: "hi", label: "हिंदी" },
+];
+
+const LANG_DISPLAY_LABEL = {
+  hinglish: "Hinglish",
+  en: "English",
+  hi: "हिंदी",
+};
+
+const _TRAILING_CONNECTOR_RE = /\b(i|i\s+have|i\s+am|i'm|my|me|the|a|an|and|or|with|for|to|in|of|at|on|from|since|very|feeling|mujhe|mera|meri|mere|maine|hum|aur|ya|mein|se|ko|ka|ki|ke|hai|ho|raha|rahi|bahut)\s*$/i;
+
+const _INCOMPLETE_FRAGMENT_SET = new Set([
+  "i", "i have", "i am", "im", "i'm", "my", "me", "the", "a", "an", "and", "or",
+  "um", "uh", "hmm", "hm", "err", "mujhe", "mera", "meri", "mere", "maine",
+]);
+
+const _POLICY_QUERY_RE = /\b(ayushman|pm-?jay|pmjay|cghs|lic|bhel|policybazaar|policy|insurance|cover|covered|coverage|cashless|bima)\b|बीमा|आयुष्मान|कवर|पॉलिसी/i;
+const _MAP_QUERY_RE = /\b(map|nearby|near me|closest|nearest|location|directions|route|distance|blood bank|ambulance|jan aushadhi|diagnostic lab|lab near)\b|नज़दीक|पास में|नक्शा|लोकेशन|ब्लड बैंक|एम्बुलेंस|जन औषधि/i;
+const _COST_QUERY_RE = /\b(cost|price|budget|estimate|fees?|charges?|rate|compare|sasta|kharch)\b|खर्च|दाम|कीमत|बजट|तुलना/i;
+
+function cleanForSpeech(raw) {
+  return String(raw || "")
+    .replace(/\*\*/g, "")
+    .replace(/[*_`#>]+/g, "")
+    .replace(/[⚠️🚨🔊🔇📎↗→✓]+/g, " ")
+    .replace(/₹\s*(\d[\d,]*)/g, "$1 rupees")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 320);
+}
+
+function pickSpeechVoice(targetLocale) {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices?.() || [];
+  if (!voices.length) return null;
+  const exact = voices.find((v) => v.lang?.toLowerCase() === targetLocale.toLowerCase());
+  if (exact) return exact;
+  const prefix = targetLocale.split("-")[0].toLowerCase();
+  return voices.find((v) => v.lang?.toLowerCase().startsWith(prefix)) || null;
+}
+
+function MicSvg({ size = 16 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+      <line x1="12" x2="12" y1="19" y2="22" />
+    </svg>
+  );
+}
+
+function getSpeechLang(mode) {
+  if (mode === "hi") return "hi-IN";
+  return "en-IN";
+}
+
+function normSpeech(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\s]+/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function mergeTranscriptPair(prev, next) {
+  const a = String(prev || "").trim();
+  const b = String(next || "").trim();
+  if (!a) return b;
+  if (!b) return a;
+  const na = normSpeech(a);
+  const nb = normSpeech(b);
+  if (!nb || na === nb) return a;
+  if (nb.startsWith(na)) return b;
+  if (na.startsWith(nb)) return a;
+  const aWords = a.split(/\s+/);
+  const bWords = b.split(/\s+/);
+  const maxOverlap = Math.min(aWords.length, bWords.length);
+  for (let k = maxOverlap; k >= 1; k -= 1) {
+    const tail = normSpeech(aWords.slice(-k).join(" "));
+    const head = normSpeech(bWords.slice(0, k).join(" "));
+    if (tail && tail === head) {
+      return [...aWords, ...bWords.slice(k)].join(" ");
+    }
+  }
+  return `${a} ${b}`;
+}
+
+function mergeSpeechResults(results) {
+  let finalText = "";
+  let interimText = "";
+  for (let i = 0; i < results.length; i += 1) {
+    const res = results[i];
+    const chunk = String(res?.[0]?.transcript || "").trim();
+    if (!chunk) continue;
+    if (res.isFinal) {
+      finalText = mergeTranscriptPair(finalText, chunk);
+    } else {
+      interimText = mergeTranscriptPair(interimText, chunk);
+    }
+  }
+  return mergeTranscriptPair(finalText, interimText).trim();
+}
+
 export default function ResultsPopout({
   open,
   query,
@@ -29,7 +168,6 @@ export default function ResultsPopout({
   allMapData,
   onClose,
   onNewSearch,
-  onStartVoice,
   onJumpToHospital,
   onAddHospitalPlan,
   onOpenDocuments,
@@ -42,15 +180,264 @@ export default function ResultsPopout({
   const [selectedPolicies, setSelectedPolicies] = useState([]);
   const [hospCompare, setHospCompare] = useState(null);
   const [hospCmpLoading, setHospCmpLoading] = useState(false);
+  const [guardCheck, setGuardCheck] = useState(null);
+
+  const [langMode, setLangMode] = useState("hinglish"); // hinglish (default) | en | hi
+  const [listening, setListening] = useState(false);
+  const [interimText, setInterimText] = useState("");
+  const [voiceError, setVoiceError] = useState("");
+  const [speakReplies, setSpeakReplies] = useState(true);
+
+  const recognitionRef = useRef(null);
+  const listeningRef = useRef(false);
+  const silenceTimerRef = useRef(null);
+  const manualStopRef = useRef(false);
+  const inputRef = useRef(null);
+  const awaitingVoiceResultRef = useRef(false);
+  const lastSpokenResultRef = useRef(null);
+  const onNewSearchRef = useRef(onNewSearch);
+  onNewSearchRef.current = onNewSearch;
+  const langModeRef = useRef(langMode);
+  langModeRef.current = langMode;
+
+  const clearSilenceTimer = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  }, []);
+
+  const abortVoice = useCallback(() => {
+    clearSilenceTimer();
+    manualStopRef.current = false;
+    const active = recognitionRef.current;
+    recognitionRef.current = null;
+    if (active) {
+      active.onresult = null;
+      active.onerror = null;
+      active.onend = null;
+      try {
+        active.abort();
+      } catch {
+        // ignore
+      }
+    }
+    listeningRef.current = false;
+    setListening(false);
+    setInterimText("");
+  }, [clearSilenceTimer]);
+
+  const stopVoice = useCallback(() => {
+    clearSilenceTimer();
+    manualStopRef.current = true;
+    const active = recognitionRef.current;
+    if (active) {
+      try {
+        active.stop();
+      } catch {
+        abortVoice();
+      }
+    } else {
+      manualStopRef.current = false;
+      listeningRef.current = false;
+      setListening(false);
+      setInterimText("");
+    }
+  }, [abortVoice, clearSilenceTimer]);
+
+  const handleLanguageChange = useCallback(
+    (nextLang) => {
+      if (nextLang === langModeRef.current) return;
+      if (listeningRef.current || recognitionRef.current) {
+        abortVoice();
+      }
+      setLangMode(nextLang);
+      setVoiceError("");
+    },
+    [abortVoice]
+  );
+
+  const cancelSpeech = useCallback(() => {
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleClose = useCallback(() => {
+    abortVoice();
+    cancelSpeech();
+    awaitingVoiceResultRef.current = false;
+    onClose?.();
+  }, [abortVoice, cancelSpeech, onClose]);
+
+  const startVoice = useCallback(() => {
+    const SpeechRec =
+      typeof window !== "undefined" &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+    if (!SpeechRec) {
+      setVoiceError(
+        langModeRef.current === "hi"
+          ? "इस ब्राउज़र में वॉइस इनपुट उपलब्ध नहीं है। नीचे लिखकर पूछें (या Chrome/Edge इस्तेमाल करें)।"
+          : langModeRef.current === "hinglish"
+          ? "Is browser me voice input supported nahi hai. Neeche type karke poochhein (ya Chrome/Edge use karein)."
+          : "Voice input isn't supported in this browser. Type your query below (or use Chrome/Edge)."
+      );
+      inputRef.current?.focus();
+      return;
+    }
+    if (listeningRef.current || recognitionRef.current) {
+      stopVoice();
+      return;
+    }
+    cancelSpeech();
+    clearSilenceTimer();
+    manualStopRef.current = false;
+    const rec = new SpeechRec();
+    recognitionRef.current = rec;
+    listeningRef.current = true;
+    rec.lang = getSpeechLang(langModeRef.current);
+    rec.interimResults = true;
+    rec.continuous = true;
+    rec.maxAlternatives = 1;
+    let latestTranscript = "";
+    let finalized = false;
+
+    const scheduleSilenceSubmit = (text) => {
+      clearSilenceTimer();
+      const trimmed = String(text || "").trim();
+      if (!trimmed) return;
+      // Give the speaker extra breathing room if the phrase ends on a connector/prefix ("I have", "mujhe", etc.)
+      const delayMs = _TRAILING_CONNECTOR_RE.test(trimmed) ? 3200 : 2000;
+      silenceTimerRef.current = setTimeout(() => {
+        silenceTimerRef.current = null;
+        if (recognitionRef.current === rec) {
+          try {
+            rec.stop();
+          } catch {
+            // ignore
+          }
+        }
+      }, delayMs);
+    };
+
+    rec.onresult = (event) => {
+      if (recognitionRef.current !== rec) return;
+      const merged = mergeSpeechResults(event.results);
+      if (merged) {
+        latestTranscript = merged;
+        setInterimText(merged);
+        scheduleSilenceSubmit(merged);
+      }
+    };
+
+    rec.onerror = (ev) => {
+      if (recognitionRef.current !== rec) return;
+      clearSilenceTimer();
+      if (ev.error !== "no-speech" && ev.error !== "aborted") {
+        setVoiceError(`Mic error (${ev.error}). Check microphone permission or type below.`);
+      }
+      manualStopRef.current = false;
+      listeningRef.current = false;
+      setListening(false);
+      setInterimText("");
+    };
+
+    rec.onend = () => {
+      if (finalized || recognitionRef.current !== rec) return;
+      finalized = true;
+      clearSilenceTimer();
+      const wasManual = manualStopRef.current;
+      manualStopRef.current = false;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      recognitionRef.current = null;
+      listeningRef.current = false;
+      setListening(false);
+      const clean = latestTranscript.trim();
+      const normClean = normSpeech(clean);
+      setInterimText("");
+      if (!clean) return;
+      if (!wasManual && _INCOMPLETE_FRAGMENT_SET.has(normClean)) {
+        const mode = langModeRef.current;
+        setVoiceError(
+          mode === "hi"
+            ? `वाक्य अधूरा लगा (“${clean}”)। कृपया फिर से Speak दबाकर पूरा बोलें या नीचे लिखें।`
+            : mode === "hinglish"
+            ? `Sentence adhoora laga (“${clean}”). Dubara Speak dabakar poora bolein ya neeche type karein.`
+            : `Looks like your sentence got cut off (“${clean}”). Tap Speak to finish it, or type below.`
+        );
+        return;
+      }
+      setFollowUp("");
+      awaitingVoiceResultRef.current = true;
+      onNewSearchRef.current?.(clean, { lang: langModeRef.current, fromVoice: true });
+    };
+
+    setVoiceError("");
+    setListening(true);
+    setInterimText("");
+    try {
+      rec.start();
+    } catch {
+      clearSilenceTimer();
+      manualStopRef.current = false;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      recognitionRef.current = null;
+      listeningRef.current = false;
+      setListening(false);
+      setVoiceError("Could not start microphone. Please allow mic access.");
+    }
+  }, [cancelSpeech, clearSilenceTimer, stopVoice]);
 
   useEffect(() => {
-    if (!open) return undefined;
+    return () => {
+      abortVoice();
+      cancelSpeech();
+    };
+  }, [abortVoice, cancelSpeech]);
+
+  useEffect(() => {
+    if (!open) {
+      abortVoice();
+      cancelSpeech();
+      setVoiceError("");
+      awaitingVoiceResultRef.current = false;
+      return undefined;
+    }
     const onKey = (e) => {
-      if (e.key === "Escape") onClose?.();
+      if (e.key === "Escape") handleClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, handleClose, abortVoice, cancelSpeech]);
+
+  useEffect(() => {
+    if (!open || loading || !result?.reply_text) return;
+    if (!awaitingVoiceResultRef.current) return;
+    if (lastSpokenResultRef.current === result) return;
+    awaitingVoiceResultRef.current = false;
+    lastSpokenResultRef.current = result;
+    if (!speakReplies || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const targetLocale = result.lang === "hi" ? "hi-IN" : "en-IN";
+      const utter = new SpeechSynthesisUtterance(cleanForSpeech(result.reply_text));
+      utter.lang = targetLocale;
+      utter.rate = 0.98;
+      const matchedVoice = pickSpeechVoice(targetLocale);
+      if (matchedVoice) utter.voice = matchedVoice;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore
+    }
+  }, [open, loading, result, speakReplies]);
 
   const specialty =
     result?.symptom_routing?.recommended_specialty ||
@@ -62,6 +449,43 @@ export default function ResultsPopout({
   );
   const txType = isSurgery ? "surgery" : "consultation";
   const roomCat = isSurgery ? "semi_private" : "opd";
+
+  const suggested = Array.isArray(result?.suggested_hospitals)
+    ? result.suggested_hospitals
+    : [];
+  const coverageChecks = Array.isArray(result?.coverage_summary?.checks)
+    ? result.coverage_summary.checks
+    : [];
+  const journey = Array.isArray(result?.journey_steps) ? result.journey_steps : [];
+
+  const displayFlags = result?.display_sections || null;
+  const showCoverageSection = Boolean(
+    result &&
+      !result.is_emergency &&
+      (displayFlags
+        ? displayFlags.show_coverage
+        : coverageChecks.length > 0 || _POLICY_QUERY_RE.test(query || ""))
+  );
+  const showCostComparisonSection = Boolean(
+    result &&
+      !result.is_emergency &&
+      (displayFlags
+        ? displayFlags.show_cost_comparison
+        : suggested.length > 0 || _COST_QUERY_RE.test(query || ""))
+  );
+  const showHospitalComparisonSection = Boolean(
+    result &&
+      !result.is_emergency &&
+      (displayFlags
+        ? displayFlags.show_hospital_comparison
+        : Boolean(result?.hospital_comparison?.hospitals?.length))
+  );
+  const showMapSection = Boolean(
+    result &&
+      (displayFlags
+        ? displayFlags.show_map
+        : result.is_emergency || suggested.length > 0 || _MAP_QUERY_RE.test(query || ""))
+  );
 
   // Seed pop-out policy pills from server-detected comparison or linked member policies
   useEffect(() => {
@@ -81,7 +505,7 @@ export default function ResultsPopout({
   }, [open, result]);
 
   useEffect(() => {
-    if (!open || !result || result.is_emergency) {
+    if (!open || !showHospitalComparisonSection) {
       setHospCompare(null);
       return;
     }
@@ -115,10 +539,37 @@ export default function ResultsPopout({
     return () => {
       cancelled = true;
     };
-  }, [open, result, specialty, txType, roomCat, selectedPolicies, coords?.enabled, coords?.lat, coords?.lng]);
+  }, [open, showHospitalComparisonSection, result, specialty, txType, roomCat, selectedPolicies, coords?.enabled, coords?.lat, coords?.lng]);
+
+  // Run live Myth & Bill Overcharge Guard (/api/ai/guard/check) on every non-empty chat query
+  useEffect(() => {
+    const cleanQuery = String(query || "").trim();
+    if (!open || !cleanQuery || result?.is_emergency) {
+      setGuardCheck(null);
+      return undefined;
+    }
+    let cancelled = false;
+    apiFetch("/api/ai/guard/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: cleanQuery,
+        lang: result?.lang === "hi" || langMode === "hi" ? "hi" : "en",
+      }),
+    })
+      .then((res) => {
+        if (!cancelled) setGuardCheck(res?.data || null);
+      })
+      .catch(() => {
+        if (!cancelled) setGuardCheck(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, query, result?.is_emergency, result?.lang, langMode]);
 
   useEffect(() => {
-    if (!open || !result || result.is_emergency) {
+    if (!open || !showCostComparisonSection) {
       setComparison([]);
       return;
     }
@@ -153,23 +604,31 @@ export default function ResultsPopout({
     return () => {
       cancelled = true;
     };
-  }, [open, result, specialty, query]);
+  }, [open, showCostComparisonSection, result, specialty, txType, roomCat]);
 
   if (!open) return null;
 
-  const suggested = Array.isArray(result?.suggested_hospitals)
-    ? result.suggested_hospitals
-    : [];
-  const coverageChecks = Array.isArray(result?.coverage_summary?.checks)
-    ? result.coverage_summary.checks
-    : [];
-  const journey = Array.isArray(result?.journey_steps) ? result.journey_steps : [];
-
   const handleFollowUpSubmit = (e) => {
     e.preventDefault();
-    if (!followUp.trim()) return;
-    onNewSearch(followUp.trim());
+    const trimmed = followUp.trim();
+    if (!trimmed) {
+      startVoice();
+      return;
+    }
+    abortVoice();
+    cancelSpeech();
+    awaitingVoiceResultRef.current = false;
+    setVoiceError("");
+    onNewSearch(trimmed, { lang: langMode });
     setFollowUp("");
+  };
+
+  const handleQuickPrompt = (promptText) => {
+    abortVoice();
+    cancelSpeech();
+    awaitingVoiceResultRef.current = false;
+    setVoiceError("");
+    onNewSearch(promptText, { lang: langMode });
   };
 
   return (
@@ -177,43 +636,61 @@ export default function ResultsPopout({
       className="modal-backdrop popout-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="ArogyaNav Search & Voice Results"
+      aria-label="Arogya Search & Voice Results"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleClose();
       }}
     >
       <div className="popout-sheet">
         <div className="popout-header">
           <div style={{ minWidth: 0, flex: 1 }}>
             <div className="popout-kicker">
-              ArogyaNav Results · {result?.lang === "hi" ? "हिंदी / Hinglish" : "English / Hinglish"}
+              {result
+                ? `Arogya Results · ${LANG_DISPLAY_LABEL[result.lang] || LANG_DISPLAY_LABEL[langMode] || "Hinglish"}`
+                : `Arogya Voice AI · ${LANG_DISPLAY_LABEL[langMode] || "Hinglish"}`}
             </div>
             <h2>{query ? `“${query}”` : "Care & Cost Results"}</h2>
           </div>
           <div className="header-controls">
             <button
               type="button"
-              className="btn btn-lime btn-sm"
-              onClick={onStartVoice}
+              className={`btn btn-sm ${listening ? "is-listening" : "btn-lime"}`}
+              onClick={startVoice}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" x2="12" y1="19" y2="22" />
-              </svg>
-              Speak Again
+              {listening ? (
+                "⏹ Stop Listening"
+              ) : (
+                <>
+                  <MicSvg size={14} />
+                  {result ? "Speak Again" : "Speak"}
+                </>
+              )}
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={onOpenDocuments}
+              onClick={() => {
+                abortVoice();
+                cancelSpeech();
+                onOpenDocuments();
+              }}
             >
               📎 Upload Report / Rx
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={onClose}
+              onClick={() => {
+                handleClose();
+                onNavigateTab?.("guard");
+              }}
+            >
+              Safety &amp; Bill Guard
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleClose}
               aria-label="Close results"
             >
               ✕
@@ -221,7 +698,55 @@ export default function ResultsPopout({
           </div>
         </div>
 
+        <div className="popout-toolbar">
+          <div className="voice-lang-pills" role="group" aria-label="Language mode">
+            {LANG_OPTIONS.map((l) => (
+              <button
+                key={l.id}
+                type="button"
+                className={`voice-pill ${langMode === l.id ? "active" : ""}`}
+                aria-pressed={langMode === l.id}
+                onClick={() => handleLanguageChange(l.id)}
+              >
+                {l.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className={`voice-pill ${speakReplies ? "active" : ""}`}
+            aria-pressed={speakReplies}
+            onClick={() => {
+              if (speakReplies) cancelSpeech();
+              setSpeakReplies((s) => !s);
+            }}
+            title={speakReplies ? "Spoken reply ON" : "Spoken reply OFF"}
+          >
+            {speakReplies ? "🔊 Voice Reply On" : "🔇 Voice Reply Off"}
+          </button>
+        </div>
+
         <div className="popout-body">
+          {voiceError && (
+            <div className="alert alert-warn" style={{ marginBottom: 14 }}>
+              {voiceError}
+            </div>
+          )}
+
+          {listening && result && (
+            <div className="popout-listening-banner" role="status" aria-live="polite">
+              <div className="voice-bars" aria-hidden="true">
+                <span /><span /><span /><span /><span />
+              </div>
+              <div className="popout-listening-text">
+                {interimText || "Listening in real time… speak now"}
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={stopVoice}>
+                Done
+              </button>
+            </div>
+          )}
+
           {loading && (
             <div className="popout-loading">
               <div className="voice-bars" aria-hidden="true">
@@ -232,6 +757,54 @@ export default function ResultsPopout({
           )}
 
           {error && <div className="alert alert-err">{error}</div>}
+
+          {!loading && !result && !error && (
+            <div className="popout-voice-empty">
+              <button
+                type="button"
+                className={`voice-orb ${listening ? "listening" : ""}`}
+                onClick={startVoice}
+                aria-label={listening ? "Stop listening" : "Tap to speak"}
+              >
+                <span className="voice-orb-icon">
+                  {listening ? "⏹" : <MicSvg size={36} />}
+                </span>
+              </button>
+
+              {listening && (
+                <div className="voice-bars" aria-hidden="true">
+                  <span /><span /><span /><span /><span /><span /><span />
+                </div>
+              )}
+
+              <div className="voice-caption">
+                {listening
+                  ? interimText || "Listening in real time… speak your full query, then pause"
+                  : langMode === "hi"
+                  ? "माइक दबाएं और हिंदी में बोलें — या नीचे कोई सवाल चुनें"
+                  : langMode === "hinglish"
+                  ? "Mic dabayein aur Hinglish me bolein — ya neeche koi prompt chunein"
+                  : "Tap the mic and speak in English — or pick a prompt below"}
+              </div>
+
+              <div className="popout-quick-prompts">
+                {(QUICK_PROMPTS[langMode] || QUICK_PROMPTS.hinglish).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    className="chat-chip"
+                    onClick={() => handleQuickPrompt(p)}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+
+              <p className="disclaimer" style={{ marginTop: 8 }}>
+                Navigation guidance only — not a medical diagnosis. In an emergency, call 108/112.
+              </p>
+            </div>
+          )}
 
           {!loading && result && (
             <>
@@ -274,23 +847,94 @@ export default function ResultsPopout({
                           Specialty: {result.symptom_routing.recommended_specialty}
                         </span>
                       )}
-                    <span className="badge badge-info">
+                    <span
+                      className="badge badge-info"
+                      title={result.llm_status_note || undefined}
+                    >
                       Engine: {humanizeLabel(result.llm_engine || "hybrid")}
                     </span>
+                    {result.llm_engine === "deterministic_offline" && result.llm_status_note && (
+                      <span className="muted" style={{ fontSize: "0.75rem" }}>
+                        ({result.llm_status_note})
+                      </span>
+                    )}
                   </div>
                   <div style={{ whiteSpace: "pre-line", fontSize: "0.95rem", lineHeight: 1.55 }}>
                     {result.reply_text}
                   </div>
-                  {result.myth_warning?.flagged && Array.isArray(result.myth_warning.flags) && (
-                    <div className="alert alert-warn" style={{ marginTop: 10, marginBottom: 0 }}>
-                      <strong>Safety Check:</strong>{" "}
-                      {result.myth_warning.flags.map((f) => f.warning).join(" ")}
+                  {(result.myth_warning?.flagged || guardCheck?.myth_check?.flagged) && (
+                    <div className="alert alert-err" style={{ marginTop: 10, marginBottom: 0 }}>
+                      <strong>Myth / Safety Check:</strong>{" "}
+                      {(
+                        (result.myth_warning?.flagged
+                          ? result.myth_warning.flags
+                          : guardCheck?.myth_check?.flags) || []
+                      )
+                        .map((f) => f.warning)
+                        .join(" ")}{" "}
+                      <button
+                        type="button"
+                        className="inline-link-btn"
+                        onClick={() => {
+                          handleClose();
+                          onNavigateTab?.("guard");
+                        }}
+                      >
+                        Open Safety &amp; Bill Guard →
+                      </button>
                     </div>
                   )}
                 </section>
               )}
 
-              {/* POLICY COVERAGE */}
+              {/* LIVE BILL OVERCHARGE AUDIT (when user enters bill items/prices in chat) */}
+              {!result.is_emergency &&
+                guardCheck?.bill_audit &&
+                guardCheck.bill_audit.items_checked > 0 && (
+                  <section className="card" style={{ marginBottom: 16 }}>
+                    <div className="card-header" style={{ marginBottom: 8 }}>
+                      <div>
+                        <h3 style={{ margin: 0, fontSize: "1rem" }}>
+                          Bill Overcharge Guard ({guardCheck.bill_audit.alert_count} alert
+                          {guardCheck.bill_audit.alert_count === 1 ? "" : "s"})
+                        </h3>
+                        <p className="muted" style={{ marginTop: 3, fontSize: "0.8rem" }}>
+                          Checked {guardCheck.bill_audit.items_checked} billed item(s) against Bhopal indicative benchmarks.
+                          {guardCheck.bill_audit.total_potential_savings_inr > 0
+                            ? ` Potential saving: ${formatInr(guardCheck.bill_audit.total_potential_savings_inr)}.`
+                            : ""}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          handleClose();
+                          onNavigateTab?.("guard");
+                        }}
+                      >
+                        Open Full Guard →
+                      </button>
+                    </div>
+                    <ul style={{ margin: 0, paddingLeft: 18, fontSize: "0.84rem" }}>
+                      {(guardCheck.bill_audit.all_items || []).map((it, i) => (
+                        <li key={i} style={{ marginBottom: 4 }}>
+                          <strong>{it.item_name}</strong> ({formatInr(it.billed_inr)}):{" "}
+                          {it.explanation || humanizeLabel(it.status)}{" "}
+                          {it.severity === "high_alert" && (
+                            <span className="badge badge-err">High Alert</span>
+                          )}
+                          {it.severity === "caution" && (
+                            <span className="badge badge-warn">Caution</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+
+              {/* POLICY COVERAGE (shown only when user asks about insurance/policy or engine checks policies) */}
+              {showCoverageSection && (
               <section className="card" style={{ marginBottom: 16 }}>
                 <div className="card-header" style={{ marginBottom: coverageChecks.length > 0 ? 8 : 0 }}>
                   <div>
@@ -355,9 +999,10 @@ export default function ResultsPopout({
                   </div>
                 )}
               </section>
+              )}
 
               {/* COST COMPARISON ACROSS HOSPITAL CATEGORIES */}
-              {!result.is_emergency && (compLoading || comparison.length > 0) && (
+              {showCostComparisonSection && (compLoading || comparison.length > 0) && (
                 <section className="card" style={{ marginBottom: 16 }}>
                   <div className="card-header" style={{ marginBottom: 10 }}>
                     <div>
@@ -399,7 +1044,7 @@ export default function ResultsPopout({
               )}
 
               {/* HOSPITAL FEATURES vs COST PLAN vs AFTER-POLICY COMPARISON */}
-              {!result.is_emergency && (
+              {showHospitalComparisonSection && (
                 <section className="card" style={{ marginBottom: 16 }}>
                   <div className="card-header" style={{ marginBottom: 8 }}>
                     <div>
@@ -610,7 +1255,8 @@ export default function ResultsPopout({
                 </section>
               )}
 
-              {/* INTERACTIVE MAP */}
+              {/* INTERACTIVE MAP (shown only when hospitals/emergency/location asked) */}
+              {showMapSection && (
               <section className="card" style={{ marginBottom: 16 }}>
                 <div className="card-header" style={{ marginBottom: 10 }}>
                   <div>
@@ -632,6 +1278,7 @@ export default function ResultsPopout({
                   compact
                 />
               </section>
+              )}
 
               {/* 5-STEP CARE JOURNEY */}
               {journey.length > 0 && (
@@ -663,26 +1310,28 @@ export default function ResultsPopout({
         <form className="popout-footer" onSubmit={handleFollowUpSubmit}>
           <button
             type="button"
-            className="chatbot-mic-btn"
-            onClick={onStartVoice}
-            title="Speak follow-up"
-            aria-label="Speak follow-up query"
+            className={`chatbot-mic-btn popout-mic-btn ${listening ? "listening" : ""}`}
+            onClick={startVoice}
+            title={listening ? "Stop voice input" : "Speak follow-up"}
+            aria-label={listening ? "Stop voice input" : "Speak follow-up query"}
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#043b27" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-              <line x1="12" x2="12" y1="19" y2="22" />
-            </svg>
+            {listening ? "●" : <MicSvg size={16} />}
           </button>
           <input
+            ref={inputRef}
             id="popout-followup-input"
             name="popout_followup"
             type="text"
-            value={followUp}
+            value={listening ? interimText : followUp}
             onChange={(e) => setFollowUp(e.target.value)}
-            placeholder="Ask a follow-up in English, Hindi, or Hinglish…"
+            readOnly={listening}
+            placeholder={
+              result
+                ? "Ask a follow-up, health claim, or bill line (e.g. 'CBC Rs. 1400')…"
+                : "Ask symptom, cost, health claim, or bill line (e.g. 'CBC Rs. 1400')…"
+            }
           />
-          <button type="submit" className="btn btn-lime btn-sm">
+          <button type="submit" className="btn btn-lime btn-sm" disabled={loading}>
             Search
           </button>
         </form>

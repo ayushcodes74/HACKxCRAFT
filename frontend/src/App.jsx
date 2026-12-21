@@ -17,6 +17,7 @@ import DiagnosticLabsPage from "./components/DiagnosticLabsPage";
 import FamilyPlansPage from "./components/FamilyPlansPage";
 import CostCoveragePage from "./components/CostCoveragePage";
 import MedicinesOcrPage from "./components/MedicinesOcrPage";
+import SafetyGuardPage from "./components/SafetyGuardPage";
 import EmergencyPage from "./components/EmergencyPage";
 import AdminPage from "./components/AdminPage";
 import DoctorSharePage from "./components/DoctorSharePage";
@@ -25,10 +26,13 @@ import ResultsPopout from "./components/ResultsPopout";
 import AuthModal from "./components/AuthModal";
 import {
   clearAccountExtras,
+  extractLocalDateTime,
   isDemoMember,
   loadAccountExtras,
   loadHealthState,
   makeId,
+  mapVaultRecordToReport,
+  normalizeVaultRecordType,
   saveAccountExtras,
   saveHealthState,
   todayDateString,
@@ -62,6 +66,7 @@ const parseHash = (hash) => {
   if (hash === "#app/plans") return { view: "app", tab: "plans", shareToken: "" };
   if (hash === "#app/costs") return { view: "app", tab: "costs", shareToken: "" };
   if (hash === "#app/ocr") return { view: "app", tab: "ocr", shareToken: "" };
+  if (hash === "#app/guard") return { view: "app", tab: "guard", shareToken: "" };
   if (hash.startsWith("#app")) return { view: "app", tab: null, shareToken: "" };
   return { view: "landing", tab: null, shareToken: "" };
 };
@@ -83,10 +88,8 @@ export default function App() {
   const [shareToken, setShareToken] = useState(initialRoute.shareToken || "");
   const [activeTab, setActiveTab] = useState(initialRoute.tab || "hospitals");
   const [highlightedHospitalId, setHighlightedHospitalId] = useState(null);
-  const [initialChatPrompt, setInitialChatPrompt] = useState("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authGateReason, setAuthGateReason] = useState("");
-  const [autoVoiceTrigger, setAutoVoiceTrigger] = useState(0);
   const [toast, setToast] = useState("");
   const [popoutState, setPopoutState] = useState({
     open: false,
@@ -273,45 +276,41 @@ export default function App() {
   const handleFirebaseAuthSuccess = useCallback((fbUser, _idToken, consentOverride) => {
     clearDirectGoogleToken();
     setAuthHydrated(true);
-    setStore((prev) => {
-      const consentVal =
-        typeof consentOverride === "boolean"
-          ? consentOverride
-          : false;
-      return {
-        ...prev,
-        members: prev.members.filter((m) => !isDemoMember(m)),
-        selectedMemberId: "",
-        auth: {
-          ...prev.auth,
-          signedIn: true,
-          mode: "firebase",
-          provider: fbUser.provider,
-          name: fbUser.name,
-          email: fbUser.email,
-          avatarUrl: fbUser.avatarUrl,
-          emailVerified: fbUser.emailVerified,
-          uid: fbUser.uid,
-          privacyConsent: consentVal,
-        },
-      };
-    });
-    if (typeof consentOverride === "boolean") {
-      pendingConsentSyncRef.current = apiFetch("/api/family/me/preferences", {
-        method: "PATCH",
-        requireAuth: true,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ privacy_consent_accepted: consentOverride }),
-      })
-        .catch(() => {})
-        .finally(() => {
-          pendingConsentSyncRef.current = null;
-        });
-    }
+    const consentVal =
+      typeof consentOverride === "boolean" ? consentOverride : true;
+    setStore((prev) => ({
+      ...prev,
+      members: prev.members.filter((m) => !isDemoMember(m)),
+      selectedMemberId: "",
+      auth: {
+        ...prev.auth,
+        signedIn: true,
+        mode: "firebase",
+        provider: fbUser.provider,
+        name: fbUser.name,
+        email: fbUser.email,
+        avatarUrl: fbUser.avatarUrl,
+        emailVerified: fbUser.emailVerified,
+        uid: fbUser.uid,
+        privacyConsent: consentVal,
+      },
+    }));
+    pendingConsentSyncRef.current = apiFetch("/api/family/me/preferences", {
+      method: "PATCH",
+      requireAuth: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ privacy_consent_accepted: consentVal }),
+    })
+      .catch(() => {})
+      .finally(() => {
+        pendingConsentSyncRef.current = null;
+      });
   }, []);
 
   const handleDirectGoogleSuccess = useCallback((gUser, consentOverride) => {
     setAuthHydrated(true);
+    const consentVal =
+      typeof consentOverride === "boolean" ? consentOverride : true;
     setStore((prev) => ({
       ...prev,
       members: prev.members.filter((m) => !isDemoMember(m)),
@@ -326,30 +325,25 @@ export default function App() {
         avatarUrl: gUser.avatarUrl,
         emailVerified: gUser.emailVerified,
         uid: gUser.sub,
-        privacyConsent:
-          typeof consentOverride === "boolean"
-            ? consentOverride
-            : false,
+        privacyConsent: consentVal,
       },
     }));
-    if (typeof consentOverride === "boolean") {
-      pendingConsentSyncRef.current = apiFetch("/api/family/me/preferences", {
-        method: "PATCH",
-        requireAuth: true,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ privacy_consent_accepted: consentOverride }),
-      })
-        .catch(() => {})
-        .finally(() => {
-          pendingConsentSyncRef.current = null;
-        });
-    }
+    pendingConsentSyncRef.current = apiFetch("/api/family/me/preferences", {
+      method: "PATCH",
+      requireAuth: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ privacy_consent_accepted: consentVal }),
+    })
+      .catch(() => {})
+      .finally(() => {
+        pendingConsentSyncRef.current = null;
+      });
   }, []);
 
   const handleSignOut = useCallback(async () => {
     clearDirectGoogleToken();
     try {
-      sessionStorage.removeItem("arogyanav_admin_token");
+      sessionStorage.removeItem("arogya_admin_token");
     } catch {
       // Ignore storage errors
     }
@@ -452,10 +446,9 @@ export default function App() {
       store.auth?.signedIn &&
       (store.auth?.mode === "firebase" || store.auth?.mode === "google")
   );
-  const isDemoSignedIn = Boolean(store.auth?.signedIn && store.auth?.mode === "demo");
-  const canAccessPlanning = isRealAuth || isDemoSignedIn;
 
-  const mapBackendStateToMembers = useCallback((bmList, bpList, brList, extrasMap, hospMap) => {
+  const mapBackendStateToMembers = useCallback(
+    (bmList, bpList, brList, extrasMap, hospMap, vaultRecordsList = []) => {
     const plansByMem = {};
     for (const p of bpList || []) {
       if (p.status === "cancelled") continue;
@@ -487,16 +480,29 @@ export default function App() {
     for (const r of brList || []) {
       const mid = r.member_id;
       if (!remsByMem[mid]) remsByMem[mid] = [];
+      const { dueDate, dueTime } = extractLocalDateTime(r.due_datetime);
       remsByMem[mid].push({
         id: r.reminder_id,
         title: r.title,
-        dueDate: String(r.due_datetime || "").slice(0, 10) || todayDateString(),
+        dueDate,
+        dueTime,
         type: r.reminder_type || "followup",
         completed: Boolean(r.is_completed),
       });
     }
+    const vaultByMem = {};
+    for (const vr of vaultRecordsList || []) {
+      const mid = vr.member_id;
+      if (!vaultByMem[mid]) vaultByMem[mid] = [];
+      vaultByMem[mid].push(mapVaultRecordToReport(vr));
+    }
     return (bmList || []).map((bm) => {
       const extra = extrasMap[bm.member_id] || {};
+      const vaultReps = vaultByMem[bm.member_id] || [];
+      const vaultIds = new Set(vaultReps.map((r) => r.vaultRecordId));
+      const legacyReps = (Array.isArray(extra.reports) ? extra.reports : []).filter(
+        (r) => r && (!r.vaultRecordId || !vaultIds.has(r.vaultRecordId))
+      );
       return {
         id: bm.member_id,
         isDemo: false,
@@ -507,7 +513,7 @@ export default function App() {
         knownConditions: bm.known_conditions || "",
         policies: Array.isArray(extra.policies) ? extra.policies : [],
         medications: Array.isArray(extra.medications) ? extra.medications : [],
-        reports: Array.isArray(extra.reports) ? extra.reports : [],
+        reports: [...vaultReps, ...legacyReps],
         plans: plansByMem[bm.member_id] || [],
         reminders: remsByMem[bm.member_id] || [],
       };
@@ -544,11 +550,12 @@ export default function App() {
           }));
           return;
         }
-        const [meRes, memRes, planRes, remRes] = await Promise.all([
+        const [meRes, memRes, planRes, remRes, recRes] = await Promise.all([
           apiFetch("/api/family/me", { requireAuth: true }),
           apiFetch("/api/family/members", { requireAuth: true }),
           apiFetch("/api/plans?limit=100", { requireAuth: true }),
           apiFetch("/api/reminders?limit=100", { requireAuth: true }),
+          apiFetch("/api/records?limit=100", { requireAuth: true }).catch(() => ({ data: [] })),
         ]);
         const me = meRes?.data;
         if (me && typeof me.privacy_consent_accepted === "boolean") {
@@ -563,7 +570,8 @@ export default function App() {
           planRes?.data || [],
           remRes?.data || [],
           extrasMap,
-          hospitalsMapRef.current
+          hospitalsMapRef.current,
+          recRes?.data || []
         );
         setRemoteMembers(mapped);
         setSelectedRemoteMemberId((curr) =>
@@ -630,13 +638,11 @@ export default function App() {
   const requireRealAuth = useCallback(
     (reason, actionFn) => {
       const currentAuth = storeRef.current.auth;
-      const signedInAny = Boolean(
+      const signedInReal = Boolean(
         currentAuth?.signedIn &&
-          (currentAuth?.mode === "firebase" ||
-            currentAuth?.mode === "google" ||
-            currentAuth?.mode === "demo")
+          (currentAuth?.mode === "firebase" || currentAuth?.mode === "google")
       );
-      if (signedInAny) {
+      if (signedInReal) {
         actionFn?.();
         return true;
       }
@@ -785,18 +791,22 @@ export default function App() {
     createPlanForMember(member, plan).then((ok) => {
       if (ok) showToast(`Added ${hospital.name} to ${member.name.split(" ")[0]}'s care plan.`);
     });
-    return true;
+    return {
+      ok: true,
+      vaulted,
+      hasFile: Boolean(reportEntry.hasFile),
+    };
   };
 
   const handleAddHospitalPlan = (hospital, specialtyOverride = null) => {
     return requireRealAuth(
-      "Sign in or use Demo Mode to save hospital visits and manage family expense plans",
+      "Sign in to save hospital visits and manage family expense plans",
       () => saveHospitalPlan(hospital, specialtyOverride)
     );
   };
 
   const handleAddCostPlan = (planInput) => {
-    return requireRealAuth("Sign in or use Demo Mode to save cost estimates to your expense plan", () => {
+    return requireRealAuth("Sign in to save cost estimates to your expense plan", () => {
       const current = storeRef.current;
       const member = getCurrentActiveMember();
       if (!member) {
@@ -821,7 +831,7 @@ export default function App() {
   };
 
   const runGlobalSearch = useCallback(
-    async (rawQuery) => {
+    async (rawQuery, options = {}) => {
       const msg = String(rawQuery || "").trim();
       if (!msg) return;
       if (window.location.hash !== "#app") {
@@ -848,6 +858,9 @@ export default function App() {
           member_id: signedInReal ? member?.id || null : null,
           member_policies: signedInReal ? (member?.policies || []).map((p) => p.planId) : [],
         };
+        if (options.lang === "hi" || options.lang === "en" || options.lang === "hinglish") {
+          payload.lang = options.lang;
+        }
         if (coords.enabled && coords.lat !== "" && coords.lng !== "") {
           payload.lat = Number(coords.lat);
           payload.lng = Number(coords.lng);
@@ -888,8 +901,13 @@ export default function App() {
     );
   }, [requireRealAuth]);
 
-  const handleSyncOcrToMember = (memberId, ocrResult, fileName) => {
-    if (!store.auth?.privacyConsent) return false;
+  const handleSyncOcrToMember = async (memberId, ocrResult, fileName, uploadedFile = null) => {
+    if (!storeRef.current.auth?.privacyConsent) {
+      return {
+        ok: false,
+        error: "Storage consent is revoked. Grant storage consent in Family & Plans before syncing.",
+      };
+    }
     const medMatches = ocrResult?.jan_aushadhi?.matches || [];
     const labMatches = ocrResult?.lab_savings?.matches || [];
     const addMeds = Number(ocrResult?.plan_cost_delta?.add_medicines_inr || 0);
@@ -902,19 +920,56 @@ export default function App() {
     const existingMember = activeMembers.find((m) => m.id === memberId);
     const topPlan = existingMember?.plans?.[0];
 
+    let reportEntry = {
+      id: makeId("rep"),
+      title: fileName,
+      date: todayDateString(),
+      type: ocrResult?.record_type || "prescription",
+      summary: summaryText,
+      rawText: ocrResult?.raw_text ? String(ocrResult.raw_text).slice(0, 6000) : null,
+      source: ocrResult?.ocr_engine_used || "rapidocr_local",
+      hasFile: false,
+    };
+    let vaulted = false;
+
+    if (isRealAuth) {
+      try {
+        const fd = new FormData();
+        fd.append("member_id", memberId);
+        fd.append("record_type", normalizeVaultRecordType(ocrResult?.record_type));
+        fd.append("title", String(fileName || "Scanned Document").slice(0, 200));
+        fd.append("record_date", todayDateString());
+        if (summaryText) fd.append("summary", String(summaryText).slice(0, 2000));
+        if (ocrResult?.raw_text) {
+          fd.append("ocr_raw_text", String(ocrResult.raw_text).slice(0, 12000));
+        }
+        fd.append("extracted_medicines_json", JSON.stringify(medMatches.slice(0, 50)));
+        fd.append("extracted_tests_json", JSON.stringify(labMatches.slice(0, 50)));
+        fd.append(
+          "source_tag",
+          String(ocrResult?.ocr_engine_used || "rapidocr_local").slice(0, 120)
+        );
+        if (uploadedFile) {
+          fd.append("file", uploadedFile);
+        }
+        const recRes = await apiFetch("/api/records", {
+          method: "POST",
+          requireAuth: true,
+          body: fd,
+        });
+        if (recRes?.data) {
+          reportEntry = mapVaultRecordToReport(recRes.data);
+          vaulted = true;
+        }
+      } catch (err) {
+        const msg = err.message || "Failed to save document to your vault.";
+        setSyncError(`Failed to save medical document: ${msg}`);
+        return { ok: false, error: msg };
+      }
+    }
+
     updateMember(memberId, (m) => {
-      const nextReports = [
-        {
-          id: makeId("rep"),
-          title: fileName,
-          date: todayDateString(),
-          type: ocrResult?.record_type || "prescription",
-          summary: summaryText,
-          rawText: ocrResult?.raw_text ? String(ocrResult.raw_text).slice(0, 6000) : null,
-          source: ocrResult?.ocr_engine_used || "rapidocr_local",
-        },
-        ...(m.reports || []),
-      ];
+      const nextReports = [reportEntry, ...(m.reports || [])];
 
       const newMeds = medMatches.map((med) => ({
         name: med.matched_term || med.generic_salt,
@@ -1007,7 +1062,11 @@ export default function App() {
         });
       }
     }
-    return true;
+    return {
+      ok: true,
+      vaulted,
+      hasFile: Boolean(reportEntry.hasFile),
+    };
   };
 
   const handleJumpToHospital = (hospitalId) => {
@@ -1052,7 +1111,7 @@ export default function App() {
       />
     );
     return wrapScope ? (
-      <div className="arogyanav-app" style={{ minHeight: 0, position: "relative", zIndex: 10000 }}>
+      <div className="arogya-app" style={{ minHeight: 0, position: "relative", zIndex: 10000 }}>
         {modal}
       </div>
     ) : (
@@ -1066,7 +1125,7 @@ export default function App() {
 
   if (view === "admin") {
     return (
-      <div className="arogyanav-app">
+      <div className="arogya-app">
         <AdminPage
           onBack={() => {
             window.location.hash = "#app";
@@ -1080,9 +1139,9 @@ export default function App() {
 
   if (view === "app") {
     return (
-      <div className="arogyanav-app">
+      <div className="arogya-app">
         <div className="workspace-strip">
-          <span>ArogyaNav Live Workspace — Bhopal Demo &amp; Curated Public Data</span>
+          <span>Arogya Live Workspace — Bhopal Demo &amp; Curated Public Data</span>
           <button
             type="button"
             className="workspace-strip-btn"
@@ -1099,8 +1158,8 @@ export default function App() {
           aiHealthStatus={aiHealthStatus}
           coords={coords}
           onCoordsChange={setCoords}
-          members={canAccessPlanning ? activeMembers : []}
-          selectedMember={canAccessPlanning ? selectedMember : null}
+          members={isRealAuth ? activeMembers : []}
+          selectedMember={isRealAuth ? selectedMember : null}
           onSelectMember={(id) =>
             isRealAuth
               ? setSelectedRemoteMemberId(id)
@@ -1113,13 +1172,11 @@ export default function App() {
             pendingActionRef.current = null;
             setAuthModalOpen(true);
           }}
-          onGlobalSearch={runGlobalSearch}
-          onGlobalVoice={() => setAutoVoiceTrigger((c) => c + 1)}
         >
           {activeTab === "hospitals" && (
             <HospitalsDiscoveryPage
               coords={coords}
-              selectedMember={canAccessPlanning ? selectedMember : null}
+              selectedMember={isRealAuth ? selectedMember : null}
               allMapData={allMapData}
               highlightedHospitalId={highlightedHospitalId}
               onClearHighlight={() => setHighlightedHospitalId(null)}
@@ -1136,7 +1193,6 @@ export default function App() {
               selectedMember={selectedMember}
               hospitalsById={hospitalsMap}
               isRealAuth={isRealAuth}
-              isDemoMode={isDemoSignedIn}
               syncStatus={syncStatus}
               syncError={syncError}
               onRequireSignIn={(reason) => requireRealAuth(reason)}
@@ -1186,6 +1242,10 @@ export default function App() {
                   try {
                     await apiFetch("/api/shares/revoke-all", {
                       method: "POST",
+                      requireAuth: true,
+                    }).catch(() => {});
+                    await apiFetch("/api/records", {
+                      method: "DELETE",
                       requireAuth: true,
                     }).catch(() => {});
                     await apiFetch("/api/family/me/preferences", {
@@ -1379,6 +1439,12 @@ export default function App() {
               onAddReminder={async (memId, rem) => {
                 if (isRealAuth) {
                   try {
+                    const datePart = rem.dueDate || todayDateString();
+                    const timePart = /^\d{2}:\d{2}$/.test(rem.dueTime || "") ? rem.dueTime : "09:00";
+                    const localDue = new Date(`${datePart}T${timePart}:00`);
+                    const dueIso = Number.isNaN(localDue.getTime())
+                      ? `${datePart}T${timePart}:00+05:30`
+                      : localDue.toISOString();
                     const res = await apiFetch("/api/reminders", {
                       method: "POST",
                       requireAuth: true,
@@ -1387,10 +1453,10 @@ export default function App() {
                         member_id: memId,
                         title: rem.title,
                         reminder_type: rem.type || "followup",
-                        due_datetime: `${rem.dueDate || todayDateString()}T09:00:00+05:30`,
+                        due_datetime: dueIso,
                       }),
                     });
-                    const saved = { ...rem, id: res.data.reminder_id };
+                    const saved = { ...rem, id: res.data.reminder_id, dueDate: datePart, dueTime: timePart };
                     setRemoteMembers((prev) =>
                       prev.map((m) =>
                         m.id === memId
@@ -1439,6 +1505,12 @@ export default function App() {
                   reports: [rep, ...(m.reports || [])],
                 }))
               }
+              onReplaceReport={(memId, oldReportId, newRep) =>
+                updateMember(memId, (m) => ({
+                  ...m,
+                  reports: (m.reports || []).map((r) => (r.id === oldReportId ? newRep : r)),
+                }))
+              }
               onJumpToHospital={handleJumpToHospital}
               onNavigateTab={setActiveTab}
             />
@@ -1446,7 +1518,7 @@ export default function App() {
           {activeTab === "costs" && (
             <CostCoveragePage
               coords={coords}
-              selectedMember={canAccessPlanning ? selectedMember : null}
+              selectedMember={isRealAuth ? selectedMember : null}
               onAddCostPlan={handleAddCostPlan}
               onNavigateTab={setActiveTab}
             />
@@ -1454,14 +1526,16 @@ export default function App() {
           {activeTab === "ocr" && (
             <MedicinesOcrPage
               coords={coords}
-              selectedMember={canAccessPlanning ? selectedMember : null}
+              selectedMember={isRealAuth ? selectedMember : null}
               isRealAuth={isRealAuth}
-              isDemoMode={isDemoSignedIn}
               privacyConsent={Boolean(store.auth?.privacyConsent)}
               onRequireSignIn={(reason) => requireRealAuth(reason)}
               onSyncOcrToMember={handleSyncOcrToMember}
               onNavigateTab={setActiveTab}
             />
+          )}
+          {activeTab === "guard" && (
+            <SafetyGuardPage onNavigateTab={setActiveTab} />
           )}
           {activeTab === "emergency" && (
             <EmergencyPage coords={coords} allMapData={allMapData} />
@@ -1469,17 +1543,8 @@ export default function App() {
         </Layout>
 
         <FloatingChatbot
-          coords={coords}
-          selectedMember={canAccessPlanning ? selectedMember : null}
-          onJumpToHospital={handleJumpToHospital}
-          onAddHospitalPlan={handleAddHospitalPlan}
-          onNavigateTab={setActiveTab}
-          onOpenPopout={(state) => setPopoutState({ open: true, ...state })}
-          onAttachDocument={openDocumentsGated}
-          initialPrompt={initialChatPrompt}
-          onConsumeInitialPrompt={() => setInitialChatPrompt("")}
-          autoVoiceTrigger={autoVoiceTrigger}
-          onConsumeAutoVoice={() => setAutoVoiceTrigger(0)}
+          open={popoutState.open}
+          onOpen={() => setPopoutState((prev) => ({ ...prev, open: true }))}
         />
 
         <ResultsPopout
@@ -1489,14 +1554,10 @@ export default function App() {
           loading={popoutState.loading}
           error={popoutState.error}
           coords={coords}
-          selectedMember={canAccessPlanning ? selectedMember : null}
+          selectedMember={isRealAuth ? selectedMember : null}
           allMapData={allMapData}
           onClose={() => setPopoutState((prev) => ({ ...prev, open: false }))}
           onNewSearch={runGlobalSearch}
-          onStartVoice={() => {
-            setPopoutState((prev) => ({ ...prev, open: false }));
-            setAutoVoiceTrigger((c) => c + 1);
-          }}
           onJumpToHospital={handleJumpToHospital}
           onAddHospitalPlan={handleAddHospitalPlan}
           onOpenDocuments={openDocumentsGated}
@@ -1516,7 +1577,7 @@ export default function App() {
   }
 
   return (
-    <div className="arogyanav-landing">
+    <div className="arogya-landing">
       <div
         style={{
           position: "fixed",
@@ -1560,7 +1621,7 @@ export default function App() {
             whiteSpace: "nowrap",
           }}
         >
-          Open ArogyaNav App
+          Open Arogya App
         </button>
       </div>
 

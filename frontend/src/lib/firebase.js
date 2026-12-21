@@ -36,7 +36,7 @@ export const isFirebaseConfigured = Boolean(
 
 let cachedAuth = null;
 
-export function getFirebaseAuth() {
+function getFirebaseAuth() {
   if (!isFirebaseConfigured) return null;
   if (cachedAuth) return cachedAuth;
   const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
@@ -54,13 +54,13 @@ function requireFirebaseAuth() {
   return auth;
 }
 
-export function mapFirebaseUser(user) {
+function mapFirebaseUser(user) {
   if (!user) return null;
   const providerIds = (user.providerData || []).map((p) => p.providerId);
   const primaryProvider = providerIds.includes("google.com") ? "google.com" : "password";
   return {
     uid: user.uid,
-    name: user.displayName || (user.email ? user.email.split("@")[0] : "ArogyaNav User"),
+    name: user.displayName || (user.email ? user.email.split("@")[0] : "Arogya User"),
     email: user.email || "",
     avatarUrl: user.photoURL || null,
     emailVerified: Boolean(user.emailVerified),
@@ -121,7 +121,7 @@ export async function firebaseSignOut() {
   }
 }
 
-export async function waitForFirebaseAuthReady() {
+async function waitForFirebaseAuthReady() {
   const auth = getFirebaseAuth();
   if (!auth) return null;
   if (typeof auth.authStateReady === "function") {

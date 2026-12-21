@@ -63,6 +63,14 @@ def test_ocr_glued_625_strip_and_report_guard_lakhs_units() -> None:
     # "stop my bp tablet" MUST flag
     pos = detect_health_myths("Should I stop my BP tablet today?", lang="en")
     assert pos["flagged"] is True
+    # Flexible phrasing with adjectives/articles (matches SafetyGuardPage quick sample)
+    burn = detect_health_myths("Put toothpaste on a minor burn", lang="en")
+    assert burn["flagged"] is True
+    assert "unsafe_home_remedy" in {f["rule_id"] for f in burn["flags"]}
+    assert "reference ranges" not in burn["disclaimer"].lower()
+    # Negated unsafe remedy must NOT flag
+    burn_neg = detect_health_myths("Don't put toothpaste on a minor burn", lang="en")
+    assert burn_neg["flagged"] is False
 
     # Strip quantity scaling in bill audit
     audit = audit_bill_items(line_items=[{"item_name": "Pan 40 2 strips", "billed_inr": 230}])

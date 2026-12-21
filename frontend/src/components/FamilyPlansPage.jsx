@@ -1,9 +1,12 @@
 import React, { useState } from "react";
-import { buildMapsUrl, formatInr, humanizeLabel } from "../api/client";
+import { buildMapsUrl, formatInr, getAuthToken, humanizeLabel } from "../api/client";
 import {
   AVAILABLE_POLICIES,
   computeMemberTotals,
   computePlanTotals,
+  fileTypeLabel,
+  formatFileSize,
+  formatReminderTime,
   getPolicyLabel,
   makeId,
   todayDateString,
@@ -15,7 +18,6 @@ export default function FamilyPlansPage({
   selectedMember,
   hospitalsById,
   isRealAuth = false,
-  isDemoMode = false,
   syncStatus = "",
   syncError = "",
   onRequireSignIn,
@@ -33,10 +35,10 @@ export default function FamilyPlansPage({
   onAddReminder,
   onDeleteReminder,
   onAddReport,
+  onReplaceReport,
   onJumpToHospital,
   onNavigateTab,
 }) {
-  const canAccess = isRealAuth || isDemoMode;
   const [showAddMember, setShowAddMember] = useState(false);
   const [mName, setMName] = useState("");
   const [mRelation, setMRelation] = useState("Spouse");
@@ -50,8 +52,41 @@ export default function FamilyPlansPage({
 
   const [remTitle, setRemTitle] = useState("");
   const [remDate, setRemDate] = useState(todayDateString());
+  const [remTime, setRemTime] = useState("09:00");
   const [remType, setRemType] = useState("appointment");
   const [notifMsg, setNotifMsg] = useState("");
+  const [vaultFileError, setVaultFileError] = useState("");
+
+  const handleOpenVaultFile = async (rep, download = false) => {
+    setVaultFileError("");
+    if (!rep?.vaultRecordId) return;
+    try {
+      const token = await getAuthToken();
+      const url = `/api/records/${encodeURIComponent(rep.vaultRecordId)}/file${download ? "?download=true" : ""}`;
+      const res = await fetch(url, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        throw new Error(`Could not load file (HTTP ${res.status}).`);
+      }
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      if (download) {
+        const a = document.createElement("a");
+        a.href = objectUrl;
+        a.download = rep.originalFilename || rep.title || "medical_document";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+      } else {
+        window.open(objectUrl, "_blank", "noopener,noreferrer");
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+      }
+    } catch (err) {
+      setVaultFileError(err.message || "Unable to open stored document.");
+    }
+  };
 
   const handleExportJson = () => {
     const payload = {
@@ -63,7 +98,7 @@ export default function FamilyPlansPage({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `arogyanav-family-data-${todayDateString()}.json`;
+    a.download = `arogya-family-data-${todayDateString()}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -88,8 +123,11 @@ export default function FamilyPlansPage({
       setNotifMsg("No overdue or due-today reminders for this member.");
       return;
     }
-    new Notification("ArogyaNav Reminder Alert", {
-      body: `${due.length} reminder(s) due: ${due.map((d) => d.title).slice(0, 2).join(", ")}`,
+    new Notification("Arogya Reminder Alert", {
+      body: `${due.length} reminder(s) due: ${due
+        .slice(0, 2)
+        .map((d) => (d.dueTime ? `${d.title} (${formatReminderTime(d.dueTime)})` : d.title))
+        .join(", ")}`,
     });
     setNotifMsg(`Sent alert for ${due.length} due reminder(s).`);
   };
@@ -136,13 +174,14 @@ export default function FamilyPlansPage({
       id: makeId("rem"),
       title: remTitle.trim(),
       dueDate: remDate || todayDateString(),
+      dueTime: remTime || "09:00",
       type: remType,
       completed: false,
     });
     setRemTitle("");
   };
 
-  if (!canAccess) {
+  if (!isRealAuth) {
     return (
       <section className="signin-gate-card">
         <div className="signin-gate-kicker">Sign In Required · Family &amp; Expense Planning</div>
@@ -288,15 +327,11 @@ export default function FamilyPlansPage({
           <div>
             <h2 style={{ fontSize: "1rem" }}>Health Data Privacy &amp; Consent</h2>
             <p className="muted" style={{ fontSize: "0.82rem" }}>
-              {isRealAuth
-                ? "Family members, care plans, and reminders sync with PostgreSQL (owner-scoped by user_id). Policies, medications, and report logs remain stored locally per account. Signing in alone does not grant storage consent."
-                : "Demo Mode stores all sandbox profiles, care plans, medications, and reports strictly in your browser localStorage. Signing in alone does not grant storage consent."}
+              Family members, care plans, and reminders sync with PostgreSQL (owner-scoped by user_id). Policies, medications, and report logs remain stored locally per account. Signing in alone does not grant storage consent.
             </p>
           </div>
           <div className="header-controls">
-            <span className={`badge ${isRealAuth ? "badge-info" : "badge-warn"}`}>
-              {isRealAuth ? "PostgreSQL Account Sync" : "Local Demo Sandbox"}
-            </span>
+            <span className="badge badge-info">PostgreSQL Account Sync</span>
             <span className={`badge ${privacyConsent ? "badge-ok" : "badge-warn"}`}>
               {privacyConsent ? "Consent Granted" : "Consent Required"}
             </span>
@@ -678,6 +713,9 @@ export default function FamilyPlansPage({
           <h3 style={{ fontSize: "0.9rem", margin: "14px 0 6px" }}>
             Uploaded / Synced Reports ({selectedMember.reports?.length || 0})
           </h3>
+          {vaultFileError && (
+            <div className="alert alert-err" style={{ marginBottom: 8 }}>{vaultFileError}</div>
+          )}
           {(!selectedMember.reports || selectedMember.reports.length === 0) ? (
             <p className="muted">No reports synced yet.</p>
           ) : (
@@ -688,10 +726,39 @@ export default function FamilyPlansPage({
                     <strong>{rep.title}</strong>
                     <div className="inline-meta" style={{ marginTop: 0 }}>
                       <span className="badge">{humanizeLabel(rep.type)}</span>
+                      {rep.hasFile ? (
+                        <span className="badge badge-ok">
+                          {fileTypeLabel(rep.mimeType, rep.originalFilename)}
+                          {rep.fileSizeBytes ? ` · ${formatFileSize(rep.fileSizeBytes)}` : ""}
+                        </span>
+                      ) : (
+                        <span className="badge badge-warn">Text only</span>
+                      )}
                     </div>
                   </div>
-                  <div className="muted">{rep.date} · {rep.source}</div>
+                  <div className="muted">
+                    {rep.date} · {rep.source}
+                    {rep.hasFile && rep.originalFilename ? ` · ${rep.originalFilename}` : ""}
+                  </div>
                   {rep.summary && <p style={{ margin: "4px 0 0", fontSize: "0.84rem" }}>{rep.summary}</p>}
+                  {rep.hasFile && rep.vaultRecordId && isRealAuth && (
+                    <div className="inline-meta" style={{ marginTop: 8 }}>
+                      <button
+                        type="button"
+                        className="inline-link-btn"
+                        onClick={() => handleOpenVaultFile(rep, false)}
+                      >
+                        Open Original File ↗
+                      </button>
+                      <button
+                        type="button"
+                        className="inline-link-btn"
+                        onClick={() => handleOpenVaultFile(rep, true)}
+                      >
+                        Download
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -719,9 +786,21 @@ export default function FamilyPlansPage({
               <p className="muted">No reminders yet.</p>
             ) : (
               selectedMember.reminders.map((rem) => {
+                const now = new Date();
                 const today = todayDateString();
-                const isOverdue = !rem.completed && rem.dueDate && rem.dueDate < today;
-                const isDueToday = !rem.completed && rem.dueDate === today;
+                const hasTime = /^\d{2}:\d{2}$/.test(rem.dueTime || "");
+                const remDt = rem.dueDate
+                  ? new Date(`${rem.dueDate}T${hasTime ? rem.dueTime : "23:59"}:59`)
+                  : null;
+                const isOverdue =
+                  !rem.completed &&
+                  Boolean(
+                    rem.dueDate &&
+                      (rem.dueDate < today ||
+                        (rem.dueDate === today && hasTime && remDt && remDt.getTime() < now.getTime()))
+                  );
+                const isDueToday = !rem.completed && rem.dueDate === today && !isOverdue;
+                const formattedTime = hasTime ? formatReminderTime(rem.dueTime) : "";
                 return (
                   <div className={`reminder-row ${rem.completed ? "done" : ""}`} key={rem.id}>
                     <input
@@ -733,7 +812,8 @@ export default function FamilyPlansPage({
                     <div style={{ flex: 1 }}>
                       <strong>{rem.title}</strong>
                       <div className="muted">
-                        Due: {rem.dueDate} · {humanizeLabel(rem.type)}{" "}
+                        Due: {rem.dueDate}
+                        {formattedTime ? ` at ${formattedTime}` : ""} · {humanizeLabel(rem.type)}{" "}
                         {isOverdue && <span className="badge badge-err">Overdue</span>}
                         {isDueToday && <span className="badge badge-warn">Due Today</span>}
                       </div>
@@ -754,7 +834,7 @@ export default function FamilyPlansPage({
           </div>
 
           <form onSubmit={handleCreateReminder} className="subpanel" style={{ marginTop: 12 }}>
-            <div className="form-grid-2">
+            <div className="form-grid">
               <label className="field span-all" htmlFor="rem-title">
                 New Reminder
                 <input
@@ -774,6 +854,16 @@ export default function FamilyPlansPage({
                   type="date"
                   value={remDate}
                   onChange={(e) => setRemDate(e.target.value)}
+                />
+              </label>
+              <label className="field" htmlFor="rem-time">
+                Due Time
+                <input
+                  id="rem-time"
+                  name="reminder_time"
+                  type="time"
+                  value={remTime}
+                  onChange={(e) => setRemTime(e.target.value)}
                 />
               </label>
               <label className="field" htmlFor="rem-type">
@@ -804,7 +894,9 @@ export default function FamilyPlansPage({
         selectedMember={selectedMember}
         isRealAuth={isRealAuth}
         privacyConsent={privacyConsent}
+        onGrantConsent={onGrantConsent}
         onAddReport={onAddReport}
+        onReplaceReport={onReplaceReport}
       />
     </div>
   );

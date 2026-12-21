@@ -32,6 +32,14 @@ SUMMARY_DISCLAIMER_HI = (
     "यह केवल सामान्य भाषा में सारांश है — चिकित्सकीय निदान नहीं। सामान्य सीमाएं लैब, उम्र और "
     "लिंग के अनुसार बदल सकती हैं। रिपोर्ट हमेशा योग्य डॉक्टर से जांचवाएं।"
 )
+MYTH_DISCLAIMER_EN = (
+    "Safety guidance only — NOT a medical diagnosis. Always consult a qualified doctor "
+    "before changing prescribed treatment or trying home remedies."
+)
+MYTH_DISCLAIMER_HI = (
+    "यह केवल सामान्य सुरक्षा जानकारी है — चिकित्सकीय निदान नहीं। किसी भी दवा को बदलने या "
+    "घरेलू नुस्खा अपनाने से पहले योग्य डॉक्टर से सलाह लें।"
+)
 
 # Indicative adult reference ranges (marker_name, regex_aliases, low, high, unit)
 LAB_REFERENCE_RANGES: list[dict[str, Any]] = [
@@ -64,6 +72,12 @@ MYTH_RULES: list[dict[str, Any]] = [
             "pakka ilaj", "chamatkari", "100% ilaj", "गारंटी से ठीक", "चमत्कारी इलाज",
             "लहसुन से डेंगू", "कैंसर का घरेलू इलाज", "शुगर जड़ से खत्म",
         ],
+        "patterns": [
+            r"\b(?:garlic|papaya(?:\s+leaf)?|cow\s+urine|gomutra|haldi|turmeric|lemon)\b.{0,24}\bcures?\b.{0,18}\b(?:dengue|cancer|diabetes|sugar|covid|heart\s+disease|asthma|tb)\b",
+            r"\bcures?\s+(?:dengue|cancer|diabetes|heart\s+disease|covid|tb)\b",
+            r"\b(?:100%|guaranteed|instant|miracle)\s+(?:permanent\s+)?cure\b",
+            r"\bcures?\s+(?:it\s+|this\s+|everything\s+)?in\s+\d+\s*(?:hours?|hrs?|days?|minutes?)\b",
+        ],
         "warning_en": "Be cautious: claims of guaranteed, instant, or home-remedy cures for serious illnesses (like dengue, diabetes, heart disease, or cancer) are medically unverified. Do not delay qualified medical evaluation.",
         "warning_hi": "सावधान: डेंगू, डायबिटीज़, हृदय रोग या कैंसर जैसी गंभीर बीमारियों के लिए 'गारंटी' या तुरंत घरेलू इलाज के दावे चिकित्सकीय रूप से प्रमाणित नहीं होते। योग्य डॉक्टर से जांच में देरी न करें।",
     },
@@ -76,6 +90,11 @@ MYTH_RULES: list[dict[str, Any]] = [
             "replace insulin", "dawai band kar", "dawa band",
             "insuline band", "bp ki goli band", "दवा बंद कर", "इंसुलिन बंद",
         ],
+        "patterns": [
+            r"\b(?:stop|quit|skip|replace)\s+(?:taking\s+)?(?:my\s+|your\s+|the\s+)?insulin\b",
+            r"\b(?:stop|quit|skip|replace)\s+(?:taking\s+)?(?:my\s+|your\s+|the\s+)?(?:bp|blood\s+pressure|diabetes|sugar|thyroid|heart|prescribed)\s+(?:tablets?|pills?|meds?|medicines?|drugs?|goli)\b",
+            r"\b(?:bp|blood\s+pressure|diabetes|sugar|thyroid|heart)\s+(?:tablets?|pills?|meds?|medicines?|ki\s+goli)\s+band\b",
+        ],
         "warning_en": "Do not stop, skip, or replace doctor-prescribed medicines (such as insulin, BP, thyroid, or heart tablets) on your own. Always discuss changes with your prescribing doctor.",
         "warning_hi": "डॉक्टर की दी हुई दवाइयां (जैसे इंसुलिन, बीपी, थायरॉइड या दिल की गोली) अपनी मर्ज़ी से बंद या बदलें नहीं। किसी भी बदलाव से पहले अपने डॉक्टर से सलाह लें।",
     },
@@ -86,6 +105,11 @@ MYTH_RULES: list[dict[str, Any]] = [
             "leftover antibiotic", "old antibiotic", "take augmentin without", "take azithromycin without",
             "take azee without", "antibiotic for viral", "antibiotic for cold",
             "purani antibiotic", "bina doctor antibiotic", "पुरानी एंटीबायोटिक", "बिना डॉक्टर एंटीबायोटिक",
+        ],
+        "patterns": [
+            r"\b(?:leftover|old|remaining|extra|previous)\s+(?:course\s+of\s+)?antibiotics?\b",
+            r"\b(?:take|use|start)\s+(?:augmentin|azithromycin|azee|amoxicillin|cipro\w*|antibiotics?)\s+without\s+(?:a\s+)?(?:doctor|prescription)\b",
+            r"\bantibiotics?\s+for\s+(?:a\s+|my\s+)?(?:viral|cold|flu|cough)\b",
         ],
         "warning_en": "Avoid taking leftover or unprescribed antibiotics. Antibiotics do not treat viral infections (like most colds/coughs) and self-medication can cause resistance or side effects.",
         "warning_hi": "पुरानी बची हुई या बिना डॉक्टर की सलाह के एंटीबायोटिक न लें। अधिकतर सर्दी-खांसी वायरल होती है और एंटीबायोटिक से ठीक नहीं होती; इससे साइड इफेक्ट व रेज़िस्टेंस का खतरा बढ़ता है।",
@@ -98,6 +122,14 @@ MYTH_RULES: list[dict[str, Any]] = [
             "haldi on burn", "oil in ear", "garlic oil in ear", "rose water in eye",
             "urine in eye", "drop leftover eye", "जले पर टूथपेस्ट", "जले पर बर्फ",
             "कान में तेल", "आंख में गुलाबजल", "बची हुई आई ड्रॉप",
+        ],
+        "patterns": [
+            r"\b(?:toothpaste|colgate|ice(?:\s+cubes?)?|butter|ghee|haldi|turmeric|oil|baking\s+soda|ink|onion|potato)\s+on\s+(?:a\s+|an\s+|the\s+|my\s+|your\s+|minor\s+|small\s+|fresh\s+){0,3}burns?\b",
+            r"\b(?:oil|garlic\s+oil|mustard\s+oil|sarson\s+ka\s+tel)\s+in\s+(?:my\s+|your\s+|the\s+|a\s+)?ears?\b",
+            r"\b(?:rose\s+water|gulab\s*jal|urine|leftover\s+eye\s*drops?)\s+in\s+(?:my\s+|your\s+|the\s+|a\s+)?eyes?\b",
+            r"\b(?:cut|suck|tie\s+tight|tourniquet)\b.{0,20}\bsnake\s*bite\b",
+            r"जले\s+पर\s+(?:टूथपेस्ट|बर्फ|घी|मक्खन|हल्दी|तेल)",
+            r"कान\s+में\s+(?:गर्म\s+|सरसों\s+का\s+)?तेल",
         ],
         "warning_en": "This home remedy can cause irritation, infection, or tissue damage. For minor burns use cool running tap water only; keep oil/objects out of ears and unprescribed liquids out of eyes.",
         "warning_hi": "यह घरेलू नुस्खा जलन, संक्रमण या नुकसान पहुंचा सकता है। हल्के जलने पर केवल ठंडा बहता पानी डालें; कान में तेल या कुछ भी न डालें और आंखों में बिना सलाह की ड्रॉप/गुलाबजल न डालें।",
@@ -356,6 +388,9 @@ def summarize_lab_report(
 def detect_health_myths(text: str, lang: str = "en") -> dict[str, Any]:
     """Detect viral miracle-cure claims, unsafe remedies, or stopping-med advice (negation-aware)."""
     low = (text or "").strip().lower()
+    neg_re = re.compile(
+        r"(?:\b(?:never|don'?t|do\s+not|should\s+not|shouldn'?t|avoid|not\s+to|kabhi\s+mat|mat)|कभी\s+न|न\s+करें)\s+(?:(?:ever|try|put|apply|use|take|rub|pour|drop|stop|quit)\s+){0,2}$"
+    )
     flags: list[dict[str, Any]] = []
     for rule in MYTH_RULES:
         hits: list[str] = []
@@ -363,10 +398,20 @@ def detect_health_myths(text: str, lang: str = "en") -> dict[str, Any]:
             idx = low.find(kw)
             if idx == -1:
                 continue
-            prefix = low[max(0, idx - 18) : idx]
-            if re.search(r"\b(never|don'?t|do not|avoid|kabhi mat|mat|न करें|कभी न)\s+$", prefix):
+            prefix = low[max(0, idx - 32) : idx]
+            if neg_re.search(prefix):
                 continue
             hits.append(kw)
+        for pat in rule.get("patterns", []):
+            m = re.search(pat, low)
+            if not m:
+                continue
+            prefix = low[max(0, m.start() - 32) : m.start()]
+            if neg_re.search(prefix):
+                continue
+            matched = m.group(0)
+            if matched not in hits:
+                hits.append(matched)
         if hits:
             flags.append(
                 {
@@ -379,7 +424,7 @@ def detect_health_myths(text: str, lang: str = "en") -> dict[str, Any]:
     return {
         "flagged": bool(flags),
         "flags": flags,
-        "disclaimer": SUMMARY_DISCLAIMER_HI if lang == "hi" else SUMMARY_DISCLAIMER_EN,
+        "disclaimer": MYTH_DISCLAIMER_HI if lang == "hi" else MYTH_DISCLAIMER_EN,
     }
 
 

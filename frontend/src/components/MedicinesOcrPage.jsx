@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiFetch,
   buildMapsUrl,
@@ -12,15 +12,27 @@ export default function MedicinesOcrPage({
   coords,
   selectedMember,
   isRealAuth = false,
-  isDemoMode = false,
   privacyConsent = false,
   onRequireSignIn,
   onSyncOcrToMember,
   onNavigateTab,
 }) {
-  const canUseOcr = isRealAuth || isDemoMode;
+  const canUseOcr = isRealAuth;
   const fileInputRef = useRef(null);
-  const [syncedNotice, setSyncedNotice] = useState(false);
+  const cameraInputRef = useRef(null);
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const cameraOpenRef = useRef(false);
+  const [syncedNotice, setSyncedNotice] = useState(null);
+  const [savingRecord, setSavingRecord] = useState(false);
+
+  // Camera capture state (desktop webcam + mobile rear/front camera)
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const [facingMode, setFacingMode] = useState("environment");
+  const [previewUrl, setPreviewUrl] = useState("");
+  cameraOpenRef.current = cameraOpen;
 
   // Medicine search
   const [medQuery, setMedQuery] = useState("Crocin");
@@ -47,40 +59,161 @@ export default function MedicinesOcrPage({
   const [selectedLabKeys, setSelectedLabKeys] = useState([]);
   const [reviewNotes, setReviewNotes] = useState("");
 
-  // Standalone Health Myth & Bill Overcharge Guard (/api/ai/guard/check)
-  const [guardText, setGuardText] = useState("");
-  const [guardLang, setGuardLang] = useState("en");
-  const [guardItemName, setGuardItemName] = useState("");
-  const [guardItemAmount, setGuardItemAmount] = useState("");
-  const [guardItems, setGuardItems] = useState([]);
-  const [guardLoading, setGuardLoading] = useState(false);
-  const [guardError, setGuardError] = useState("");
-  const [guardResult, setGuardResult] = useState(null);
+  const stopCameraStream = useCallback(() => {
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      }
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraReady(false);
+  }, []);
 
-  const handleGuardCheck = async (e) => {
-    e.preventDefault();
-    if (!guardText.trim() && guardItems.length === 0) {
-      setGuardError("Enter a health claim/bill text or add at least one line item.");
+  const closeCamera = useCallback(() => {
+    cameraOpenRef.current = false;
+    stopCameraStream();
+    setCameraOpen(false);
+    setCameraError("");
+  }, [stopCameraStream]);
+
+  const startCamera = useCallback(
+    async (mode = "environment") => {
+      stopCameraStream();
+      setCameraError("");
+      setCameraReady(false);
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== "function"
+      ) {
+        setCameraError(
+          "Live camera preview is unavailable in this browser or non-HTTPS context. Use 'Open Device Camera' below instead."
+        );
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: mode },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: false,
+        });
+        if (!cameraOpenRef.current) {
+          for (const t of stream.getTracks()) t.stop();
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+        setCameraReady(true);
+      } catch (err) {
+        const name = err?.name || "";
+        if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+          setCameraError(
+            "Camera permission was blocked. Allow camera access in your browser address bar, or use 'Open Device Camera' below."
+          );
+        } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+          setCameraError(
+            "No camera was detected on this device. You can upload an image/PDF or use 'Open Device Camera'."
+          );
+        } else {
+          setCameraError(
+            `Could not start live camera (${err?.message || "unknown error"}). Try 'Open Device Camera' below.`
+          );
+        }
+      }
+    },
+    [stopCameraStream]
+  );
+
+  const openCamera = () => {
+    if (!canUseOcr) {
+      onRequireSignIn?.("Sign in to capture and analyze medical documents");
       return;
     }
-    setGuardLoading(true);
-    setGuardError("");
-    try {
-      const payload = { lang: guardLang };
-      if (guardText.trim()) payload.text = guardText.trim();
-      if (guardItems.length > 0) payload.line_items = guardItems;
-      const res = await apiFetch("/api/ai/guard/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      setGuardResult(res.data);
-    } catch (err) {
-      setGuardError(err.message);
-    } finally {
-      setGuardLoading(false);
-    }
+    cameraOpenRef.current = true;
+    setCameraOpen(true);
+    startCamera(facingMode);
   };
+
+  const handleSwitchCamera = () => {
+    const next = facingMode === "environment" ? "user" : "environment";
+    setFacingMode(next);
+    if (cameraOpen) startCamera(next);
+  };
+
+  const handleCapturePhoto = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setCameraError("Camera frame is not ready yet. Wait a second and try again.");
+      return;
+    }
+    const maxSide = 1920;
+    const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      setCameraError("Could not capture frame from camera.");
+      return;
+    }
+    ctx.drawImage(video, 0, 0, width, height);
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          setCameraError("Failed to encode captured photo. Please try again.");
+          return;
+        }
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        const captured = new File([blob], `camera-scan-${stamp}.jpg`, {
+          type: "image/jpeg",
+        });
+        setFile(captured);
+        setOcrResult(null);
+        setOcrError("");
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        if (cameraInputRef.current) cameraInputRef.current.value = "";
+        closeCamera();
+      },
+      "image/jpeg",
+      0.92
+    );
+  };
+
+  useEffect(() => {
+    if (!cameraOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") closeCamera();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cameraOpen, closeCamera]);
+
+  useEffect(() => () => stopCameraStream(), [stopCameraStream]);
+
+  useEffect(() => {
+    if (!file || !String(file.type || "").startsWith("image/")) {
+      setPreviewUrl("");
+      return undefined;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
 
   const handleMedSearch = async (e) => {
     e.preventDefault();
@@ -120,7 +253,7 @@ export default function MedicinesOcrPage({
   const handleOcrSubmit = async (e) => {
     e.preventDefault();
     if (!canUseOcr) {
-      onRequireSignIn?.("Sign in or open Demo Mode to upload and analyze medical documents");
+      onRequireSignIn?.("Sign in to upload and analyze medical documents");
       return;
     }
     if (!file) {
@@ -164,7 +297,7 @@ export default function MedicinesOcrPage({
     e.preventDefault();
     setDragging(false);
     if (!canUseOcr) {
-      onRequireSignIn?.("Sign in or open Demo Mode to upload and analyze medical documents");
+      onRequireSignIn?.("Sign in to upload and analyze medical documents");
       return;
     }
     const dropped = e.dataTransfer?.files?.[0];
@@ -322,15 +455,15 @@ export default function MedicinesOcrPage({
           <div>
             <h2>Prescription, Lab Report &amp; Bill OCR</h2>
             <p className="muted">
-              Uploads your file to the ArogyaNav backend for local RapidOCR extraction (no external cloud AI/vision APIs run unless you opt in below).
+              Uploads your file to the Arogya backend for local RapidOCR extraction (no external cloud AI/vision APIs run unless you opt in below).
             </p>
           </div>
         </div>
 
-        {!canUseOcr ? (
+        {!canUseOcr && (
           <div className="signin-inline-bar">
             <div>
-              <strong>Sign in or use Demo Mode to upload medical documents</strong>
+              <strong>Sign in to upload medical documents</strong>
               <div className="muted" style={{ fontSize: "0.78rem" }}>
                 Jan Aushadhi medicine &amp; store search on the left stays free to browse without signing in.
               </div>
@@ -339,17 +472,13 @@ export default function MedicinesOcrPage({
               type="button"
               className="btn btn-lime btn-sm"
               onClick={() =>
-                onRequireSignIn?.("Sign in or continue in Demo Mode to upload and analyze medical documents")
+                onRequireSignIn?.("Sign in to upload and analyze medical documents")
               }
             >
               Sign In
             </button>
           </div>
-        ) : isDemoMode ? (
-          <div className="alert alert-info" style={{ marginBottom: 12 }}>
-            <strong>Local Demo Sandbox:</strong> OCR runs on the backend without saving to a live ABDM locker. Saved updates stay only in browser <code>localStorage</code>.
-          </div>
-        ) : null}
+        )}
 
         <form onSubmit={handleOcrSubmit}>
           <div className="form-grid-2">
@@ -386,7 +515,7 @@ export default function MedicinesOcrPage({
                 tabIndex={0}
                 onClick={() => {
                   if (!canUseOcr) {
-                    onRequireSignIn?.("Sign in or use Demo Mode to upload and analyze medical documents");
+                    onRequireSignIn?.("Sign in to upload and analyze medical documents");
                     return;
                   }
                   fileInputRef.current?.click();
@@ -395,7 +524,7 @@ export default function MedicinesOcrPage({
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     if (!canUseOcr) {
-                      onRequireSignIn?.("Sign in or use Demo Mode to upload and analyze medical documents");
+                      onRequireSignIn?.("Sign in to upload and analyze medical documents");
                       return;
                     }
                     fileInputRef.current?.click();
@@ -417,7 +546,26 @@ export default function MedicinesOcrPage({
                   style={{ display: "none" }}
                   onChange={(e) => {
                     setFile(e.target.files?.[0] || null);
+                    setOcrResult(null);
                     setOcrError("");
+                  }}
+                />
+                <input
+                  ref={cameraInputRef}
+                  id="ocr-camera-file"
+                  name="ocr_camera_file"
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const captured = e.target.files?.[0] || null;
+                    if (captured) {
+                      setFile(captured);
+                      setOcrResult(null);
+                      setOcrError("");
+                      closeCamera();
+                    }
                   }}
                 />
                 <div className="dropzone-title">
@@ -429,6 +577,70 @@ export default function MedicinesOcrPage({
                     : "Supports PNG, JPG, WebP, or PDF (max 5 MB)"}
                 </div>
               </div>
+
+              <div className="ocr-capture-bar">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={openCamera}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                    <circle cx="12" cy="13" r="3" />
+                  </svg>
+                  <span>Take Photo (Camera)</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    if (!canUseOcr) {
+                      onRequireSignIn?.("Sign in to capture and analyze medical documents");
+                      return;
+                    }
+                    cameraInputRef.current?.click();
+                  }}
+                >
+                  <span>Upload / Snap on Phone</span>
+                </button>
+              </div>
+
+              {previewUrl && (
+                <div className="ocr-preview-card">
+                  <img
+                    src={previewUrl}
+                    alt={`Preview of ${file?.name || "selected medical document"}`}
+                    className="ocr-preview-img"
+                  />
+                  <div className="ocr-preview-meta">
+                    <div className="ocr-preview-name">{file?.name}</div>
+                    <div className="muted" style={{ fontSize: "0.76rem" }}>
+                      {file ? `${(file.size / 1024).toFixed(1)} KB` : ""} · Check text clarity and orientation before analyzing.
+                    </div>
+                    <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={openCamera}
+                      >
+                        Retake Photo
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setFile(null);
+                          setOcrResult(null);
+                          if (fileInputRef.current) fileInputRef.current.value = "";
+                          if (cameraInputRef.current) cameraInputRef.current.value = "";
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             <label className="check-row span-all" htmlFor="ocr-cloud-vision">
@@ -469,6 +681,7 @@ export default function MedicinesOcrPage({
                   setFile(null);
                   setOcrResult(null);
                   if (fileInputRef.current) fileInputRef.current.value = "";
+                  if (cameraInputRef.current) cameraInputRef.current.value = "";
                 }}
               >
                 Clear File
@@ -775,7 +988,8 @@ export default function MedicinesOcrPage({
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  onClick={() => {
+                  disabled={savingRecord}
+                  onClick={async () => {
                     const filteredMeds = (ocrResult.jan_aushadhi?.matches || []).filter((m, idx) =>
                       selectedMedIds.includes(m.med_id || String(idx))
                     );
@@ -808,21 +1022,37 @@ export default function MedicinesOcrPage({
                         estimated_total_savings_inr: Math.round((medSavings + labSavings) * 100) / 100,
                       },
                     };
-                    const ok = onSyncOcrToMember(selectedMember.id, filteredResult, file?.name || "Scanned Document");
-                    if (ok === false) {
-                      setOcrError("Storage consent is revoked. Grant storage consent in Family & Plans before syncing.");
-                      return;
+                    setOcrError("");
+                    setSavingRecord(true);
+                    try {
+                      const res = await onSyncOcrToMember(
+                        selectedMember.id,
+                        filteredResult,
+                        file?.name || "Scanned Document",
+                        file
+                      );
+                      if (res === false || res?.ok === false) {
+                        setOcrError(
+                          res?.error ||
+                            "Storage consent is revoked. Grant storage consent in Family & Plans before syncing."
+                        );
+                        return;
+                      }
+                      setSyncedNotice({ hasFile: Boolean(res?.hasFile) });
+                      setTimeout(() => setSyncedNotice(null), 3000);
+                    } finally {
+                      setSavingRecord(false);
                     }
-                    setSyncedNotice(true);
-                    setTimeout(() => setSyncedNotice(false), 2600);
                   }}
                 >
-                  {syncedNotice
-                    ? isRealAuth
-                      ? "✓ Saved to Account Plan (Local Report Log)"
+                  {savingRecord
+                    ? "Saving File & Updating Plan..."
+                    : syncedNotice
+                    ? syncedNotice.hasFile
+                      ? "✓ Saved Original File & Plan"
                       : "✓ Saved to Records & Plan Updated"
-                    : isRealAuth
-                    ? `Save to ${selectedMember.name.split(" ")[0]}'s Plan (Local Log)`
+                    : isRealAuth && file
+                    ? `Save Original File to ${selectedMember.name.split(" ")[0]}'s Vault`
                     : `Save to ${selectedMember.name.split(" ")[0]}'s Records & Update Plan`}
                 </button>
                 {!privacyConsent && (
@@ -841,7 +1071,14 @@ export default function MedicinesOcrPage({
             {ocrResult.myth_check?.flagged && (
               <div className="alert alert-err" style={{ marginTop: 12 }}>
                 <strong>Health Safety / Myth Warning:</strong>{" "}
-                {(ocrResult.myth_check.flags || []).map((f) => f.warning).join(" ")}
+                {(ocrResult.myth_check.flags || []).map((f) => f.warning).join(" ")}{" "}
+                <button
+                  type="button"
+                  className="inline-link-btn"
+                  onClick={() => onNavigateTab?.("guard")}
+                >
+                  Open Safety &amp; Bill Guard →
+                </button>
               </div>
             )}
 
@@ -852,154 +1089,97 @@ export default function MedicinesOcrPage({
         )}
       </section>
 
-      <section className="card" style={{ gridColumn: "1 / -1" }}>
-        <div className="card-header">
-          <div>
-            <h2>Health Myth &amp; Bill Overcharge Guard</h2>
-            <p className="muted">
-              Check forwarded health claims for unsafe remedies/misinformation or audit hospital bill line items against Bhopal benchmarks (live <code>/api/ai/guard/check</code>).
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleGuardCheck}>
-          <div className="form-grid-2">
-            <label className="field span-all" htmlFor="guard-text">
-              Health Claim / Advice or Bill Text (Optional)
-              <textarea
-                id="guard-text"
-                rows={2}
-                value={guardText}
-                onChange={(e) => setGuardText(e.target.value)}
-                placeholder="e.g. Garlic cures dengue in 24 hours, OR paste bill lines like 'CBC Rs. 1400'"
-                style={{ width: "100%" }}
-              />
-            </label>
-            <label className="field" htmlFor="guard-lang">
-              Language
-              <select id="guard-lang" value={guardLang} onChange={(e) => setGuardLang(e.target.value)}>
-                <option value="en">English</option>
-                <option value="hi">Hindi</option>
-              </select>
-            </label>
-            <div className="field">
-              <span>Add Manual Bill Line Item</span>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                <input
-                  type="text"
-                  value={guardItemName}
-                  onChange={(e) => setGuardItemName(e.target.value)}
-                  placeholder="Item (e.g. Augmentin 625)"
-                  style={{ flex: "1 1 160px" }}
-                />
-                <input
-                  type="number"
-                  min="1"
-                  value={guardItemAmount}
-                  onChange={(e) => setGuardItemAmount(e.target.value)}
-                  placeholder="INR"
-                  style={{ width: 96 }}
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    const amt = Number(guardItemAmount);
-                    if (!guardItemName.trim() || !amt || amt <= 0) return;
-                    setGuardItems((prev) => [...prev, { item_name: guardItemName.trim(), billed_inr: amt }]);
-                    setGuardItemName("");
-                    setGuardItemAmount("");
-                  }}
-                >
-                  + Item
-                </button>
+      {cameraOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Capture medical document photo"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeCamera();
+          }}
+        >
+          <div className="modal-card camera-modal-card">
+            <div className="card-header" style={{ marginBottom: 10 }}>
+              <div>
+                <h2 style={{ fontSize: "1.05rem", margin: 0 }}>Capture Document Photo</h2>
+                <p className="muted" style={{ fontSize: "0.78rem", margin: "2px 0 0" }}>
+                  Hold the prescription, lab report, or bill flat in bright light. Avoid glare.
+                </p>
               </div>
-            </div>
-          </div>
-
-          {guardItems.length > 0 && (
-            <div className="chip-list" style={{ marginTop: 8 }}>
-              {guardItems.map((it, i) => (
-                <span className="badge badge-info" key={`${it.item_name}-${i}`}>
-                  {it.item_name}: {formatInr(it.billed_inr)}{" "}
-                  <button
-                    type="button"
-                    onClick={() => setGuardItems((prev) => prev.filter((_, idx) => idx !== i))}
-                    style={{ border: "none", background: "transparent", cursor: "pointer", fontWeight: 700 }}
-                    aria-label={`Remove ${it.item_name}`}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-
-          <div className="actions">
-            <button type="submit" className="btn btn-primary" disabled={guardLoading}>
-              {guardLoading ? "Checking..." : "Run Safety & Overcharge Check"}
-            </button>
-            {(guardResult || guardText || guardItems.length > 0) && (
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => {
-                  setGuardText("");
-                  setGuardItems([]);
-                  setGuardResult(null);
-                  setGuardError("");
-                }}
+                onClick={closeCamera}
+                aria-label="Close camera"
               >
-                Clear
+                Close
               </button>
-            )}
-          </div>
-        </form>
+            </div>
 
-        {guardError && <div className="alert alert-err" style={{ marginTop: 10 }}>{guardError}</div>}
-
-        {guardResult && (
-          <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
-            {guardResult.myth_check && (
-              <div className={`alert ${guardResult.myth_check.flagged ? "alert-err" : "alert-ok"}`}>
-                <strong>
-                  {guardResult.myth_check.flagged
-                    ? `Myth / Safety Guard Flagged (${guardResult.myth_check.flags?.length || 0})`
-                    : "No Known Myth / Unsafe-Remedy Patterns Flagged"}
-                </strong>
-                {guardResult.myth_check.flagged && (
-                  <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-                    {(guardResult.myth_check.flags || []).map((f, i) => (
-                      <li key={i}>
-                        <strong>{humanizeLabel(f.rule_id)}:</strong> {f.warning}
-                      </li>
-                    ))}
-                  </ul>
+            {cameraError ? (
+              <div className="alert alert-warn" style={{ marginBottom: 12 }}>
+                <div>{cameraError}</div>
+                <div style={{ marginTop: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => cameraInputRef.current?.click()}
+                  >
+                    Open Device Camera
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => startCamera(facingMode)}
+                  >
+                    Retry Live Preview
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="camera-stage">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="camera-video"
+                />
+                <div className="camera-guide-frame" aria-hidden="true" />
+                {!cameraReady && (
+                  <div className="camera-loading-overlay">Starting camera…</div>
                 )}
               </div>
             )}
 
-            {guardResult.bill_audit && guardResult.bill_audit.items_checked > 0 && (
-              <div className={`alert ${guardResult.bill_audit.has_overcharge_alert ? "alert-warn" : "alert-ok"}`}>
-                <strong>
-                  Bill Audit: {guardResult.bill_audit.alert_count} alert(s) across {guardResult.bill_audit.items_checked} item(s)
-                  {guardResult.bill_audit.total_potential_savings_inr > 0
-                    ? ` · Potential saving ${formatInr(guardResult.bill_audit.total_potential_savings_inr)}`
-                    : ""}
-                </strong>
-                <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-                  {(guardResult.bill_audit.all_items || []).map((it, i) => (
-                    <li key={i}>
-                      <strong>{it.item_name}</strong> ({formatInr(it.billed_inr)}):{" "}
-                      {it.explanation || humanizeLabel(it.status)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            <div className="camera-controls">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleSwitchCamera}
+              >
+                Switch Camera ({facingMode === "environment" ? "Back" : "Front"})
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!cameraReady}
+                onClick={handleCapturePhoto}
+              >
+                Capture Photo
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => cameraInputRef.current?.click()}
+              >
+                Native Camera
+              </button>
+            </div>
           </div>
-        )}
-      </section>
+        </div>
+      )}
     </div>
   );
 }

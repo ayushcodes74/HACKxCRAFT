@@ -25,7 +25,7 @@ export default function App() {
       <section className="company-values" aria-labelledby="values-title">
         <div className="values-hero">
           <div className="headline-wrap">
-            <h2 id="values-title">Built around <span className="owner-count">3</span><span className="headline-second">core principles in <strong style={{fontWeight:800}}>ArogyaNav</strong></span></h2>
+            <h2 id="values-title">Built around <span className="owner-count">3</span><span className="headline-second">core principles in <strong style={{fontWeight:800}}>Arogya</strong></span></h2>
           </div>
         </div>
         <div className="values-content">

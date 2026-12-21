@@ -457,7 +457,7 @@ export default function AdminPage({
       setEditHospId("");
       setActiveTab("hospitals");
     } catch (err) {
-      setErrorMsg(err.message);
+      setError(err.message || "Unable to save provider.");
     }
   };
 
@@ -618,33 +618,35 @@ export default function AdminPage({
       setErrorMsg("Cost range must satisfy 0 <= Min <= Expected <= Max.");
       return;
     }
+    if (!window.confirm("Save this change to the indicative treatment-cost record?")) return;
+    const optionalNumber = (value) => (value === "" ? null : Number(value));
     try {
-      await apiFetch(`/api/admin/costs/${encodeURIComponent(costId.trim())}`, {
+      await apiFetch(`/api/admin/costs/${encodeURIComponent(costForm.cost_id)}`, {
         method: "PUT",
         requireAuth: true,
         headers: authHeaders(),
         body: JSON.stringify({
-          hospital_id: costHospitalId.trim() || null,
-          city_tier: costCityTier.trim() || null,
-          treatment_name: costTreatment.trim(),
-          treatment_type: costType,
-          specialty: costSpecialty.trim(),
-          hospital_category: costCategory,
-          room_category: costRoom,
-          cost_min_inr: minV,
-          cost_expected_inr: expV,
-          cost_max_inr: maxV,
-          est_diagnostics_inr: costDiag !== "" ? Number(costDiag) : null,
-          est_medicines_inr: costMeds !== "" ? Number(costMeds) : null,
-          est_followup_inr: costFollowup !== "" ? Number(costFollowup) : null,
-          confidence_level: costConfidence,
-          data_source: costDataSource.trim() || "admin_portal_update",
+          hospital_id: costForm.hospital_id.trim() || null,
+          hospital_category: costForm.hospital_category,
+          city_tier: costForm.city_tier.trim() || null,
+          specialty: costForm.specialty.trim() || null,
+          treatment_name: costForm.treatment_name.trim(),
+          treatment_type: costForm.treatment_type,
+          room_category: costForm.room_category,
+          cost_min_inr: min,
+          cost_expected_inr: expected,
+          cost_max_inr: max,
+          est_diagnostics_inr: optionalNumber(costForm.est_diagnostics_inr),
+          est_medicines_inr: optionalNumber(costForm.est_medicines_inr),
+          est_followup_inr: optionalNumber(costForm.est_followup_inr),
+          confidence_level: costForm.confidence_level,
+          data_source: costForm.data_source.trim(),
         }),
       });
       setStatusMsg(`Updated cost record ${costId.trim()} (${formatInr(expV)} expected).`);
       await fetchAllAdminData();
     } catch (err) {
-      setErrorMsg(err.message);
+      setError(err.message || "Unable to update treatment cost.");
     }
   };
 

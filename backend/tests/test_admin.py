@@ -213,6 +213,18 @@ def test_admin_forbidden_for_non_allowlisted_user() -> None:
     assert spoof.status_code in (403, 422)
 
 
+def test_admin_catalog_reads_require_allowlist() -> None:
+    local_client, _, _ = _make_admin_client()
+
+    for path in ("/api/admin/hospitals", "/api/admin/labs", "/api/admin/costs"):
+        forbidden = local_client.get(path, headers=_auth("regular-user-token"))
+        assert forbidden.status_code == 403
+
+        allowed = local_client.get(path, headers=_auth("admin-sub-token"))
+        assert allowed.status_code == 200
+        assert isinstance(allowed.json()["data"], list)
+
+
 def test_admin_create_and_update_hospital_with_demo_provenance() -> None:
     local_client, _, _ = _make_admin_client()
 
@@ -340,6 +352,7 @@ def test_admin_analytics_aggregates_only_no_pii() -> None:
     assert data["catalog_counts"]["total_ambulances"] == 3
     assert data["catalog_counts"]["total_blood_banks"] == 2
     assert all(isinstance(v, int) for v in data["catalog_counts"].values())
+    assert isinstance(data["distributions"]["hospital_category"], dict)
 
     # Ensure zero personal/patient fields leak into analytics payload
     serialized = str(data).lower()

@@ -207,7 +207,47 @@ class DataFacilityRepository(FacilityRepository):
         }
 
     def count_doctors(self) -> int:
-        return sum(len(docs) for docs in self._doctors_by_hospital.values())
+        with self._lock:
+            return sum(len(docs) for docs in self._doctors_by_hospital.values())
+
+    def list_all_doctors(self) -> list[Doctor]:
+        with self._lock:
+            return [
+                d.model_copy(deep=True)
+                for docs in self._doctors_by_hospital.values()
+                for d in docs
+            ]
+
+    def create_lab(self, lab: DiagnosticLab) -> DiagnosticLab | None:
+        with self._lock:
+            if any(existing.lab_id == lab.lab_id for existing in self._labs):
+                return None
+            copy_item = lab.model_copy(deep=True)
+            self._labs.append(copy_item)
+            self._test_prices_by_lab.setdefault(copy_item.lab_id, [])
+            return copy_item.model_copy(deep=True)
+
+    def update_lab(
+        self, lab_id: str, lab: DiagnosticLab
+    ) -> DiagnosticLab | None:
+        with self._lock:
+            if not any(existing.lab_id == lab_id for existing in self._labs):
+                return None
+            copy_item = lab.model_copy(deep=True)
+            self._labs = [
+                copy_item if existing.lab_id == lab_id else existing
+                for existing in self._labs
+            ]
+            return copy_item.model_copy(deep=True)
+
+    def add_lab_test_price(self, test: LabTestPrice) -> LabTestPrice | None:
+        with self._lock:
+            if any(existing.test_id == test.test_id for existing in self._test_prices):
+                return None
+            copy_item = test.model_copy(deep=True)
+            self._test_prices.append(copy_item)
+            self._test_prices_by_lab.setdefault(copy_item.lab_id, []).append(copy_item)
+            return copy_item.model_copy(deep=True)
 
     def list_labs(self) -> list[DiagnosticLab]:
         return [lab.model_copy(deep=True) for lab in self._labs]

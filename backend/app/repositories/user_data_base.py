@@ -134,3 +134,11 @@ class UserDataRepository(ABC):
     @abstractmethod
     def delete_reminder(self, user_id: str, reminder_id: str) -> bool:
         """Delete reminder only if its member is owned by ``user_id``."""
+
+    def list_users_for_admin(self) -> list[dict[str, Any]]:
+        """Return safe account metadata and aggregate counts for admin review.
+
+        Implementations must never include raw auth tokens, OCR text, or
+        private medical record payloads.
+        """
+        raise NotImplementedError("This UserDataRepository adapter does not expose admin user listings.")

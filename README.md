@@ -25,7 +25,7 @@ Arogya helps patients compare hospitals and diagnostic labs, estimate itemized t
 ### Cross-App Capabilities
 
 - **Voice AI & Chat Assistant** (`FloatingChatbot.jsx` + `ResultsPopout.jsx`): Floating assistant calling `/api/chat` and `/api/ai/guard/check` for EN/HI/Hinglish queries (supports Web Speech API voice input), surfacing safety/myth banners, bill overcharge audits, symptom routing, 5-step care journeys, and hospital comparison cards.
-- **Admin Dashboard** (`AdminPage.jsx`): Create/update hospitals and treatment costs and view analytics — strictly gated behind verified server-side admin allowlists (returns `503` when unconfigured).
+- **Admin Dashboard** (`AdminPage.jsx`): Password- or allowlist-authenticated portal with separate tabs for the overview, registered hospitals, adding hospitals, diagnostic labs and their test prices, doctors, registered-user account summaries, and the rest of the catalog. User medical-record contents remain private.
 - **PWA-Ready Assets**: Web app manifest (`frontend/public/manifest.webmanifest`), service worker (`sw.js`), app icons, and `Noto Sans Devanagari` font support for Hindi UI.
 
 ---
@@ -208,7 +208,18 @@ All backend responses use a standard envelope:
 | **Auth-Scoped Family, Plans & Reminders** | `GET /api/family/me`, `PATCH /api/family/me/preferences`, CRUD on `/api/family/members`, `/api/plans`, `/api/reminders` |
 | **Records Vault** | `POST /api/records/scan`, CRUD & file download on `/api/records`, `GET /api/records/{record_id}/file` |
 | **Temporary QR Doctor Shares** | `POST/GET /api/shares`, `POST /api/shares/revoke-all`, `POST /api/shares/{share_id}/revoke`, `GET /api/shares/{share_id}/access-logs`, public viewer `GET /api/shares/public/{token}` & `.../records/{record_id}/file` |
-| **Admin (Allowlist-Gated)** | `POST /api/admin/hospitals`, `PUT /api/admin/hospitals/{hospital_id}`, `PUT /api/admin/costs/{cost_id}`, `GET /api/admin/analytics` |
+| **Admin** | `POST /api/admin/login`, `GET /api/admin/session`, `GET /api/admin/overview`, `GET/POST /api/admin/hospitals`, `PUT /api/admin/hospitals/{hospital_id}`, `GET/POST /api/admin/labs`, `PUT /api/admin/labs/{lab_id}`, `POST /api/admin/labs/{lab_id}/tests`, `GET /api/admin/doctors`, `GET /api/admin/users`, `GET/PUT /api/admin/costs`, `GET /api/admin/catalog`, `GET /api/admin/analytics` |
+
+### Admin Portal Credentials
+
+Configure admin credentials in the untracked `backend/.env`; there are no shared/default credentials. Set `ADMIN_LOGIN_ID`, a PBKDF2 hash in `ADMIN_PASSWORD_HASH`, and a stable random `ADMIN_SESSION_SECRET`. From `backend/`, generate the hash and signing secret without printing or storing the plaintext password:
+
+```powershell
+python -c "import getpass; from app.services.auth import hash_admin_password; print(hash_admin_password(getpass.getpass('New admin password: ')))"
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Copy the outputs into `ADMIN_PASSWORD_HASH` and `ADMIN_SESSION_SECRET`. Keep `backend/.env` private and restart the API after changing credentials.
 
 ---
 

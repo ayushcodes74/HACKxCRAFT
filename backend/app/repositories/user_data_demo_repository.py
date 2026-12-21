@@ -296,3 +296,41 @@ class InMemoryDemoUserDataRepository(UserDataRepository):
                 return False
             del self._reminders[reminder_id]
             return True
+
+    def list_users_for_admin(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows: list[dict[str, Any]] = []
+            for user in sorted(
+                self._users_by_id.values(), key=lambda u: u.created_at, reverse=True
+            ):
+                member_ids = [
+                    m.member_id for m in self._members.values() if m.user_id == user.user_id
+                ]
+                member_set = set(member_ids)
+                plans_count = sum(
+                    1 for p in self._plans.values() if p.member_id in member_set
+                )
+                reminders_count = sum(
+                    1 for r in self._reminders.values() if r.member_id in member_set
+                )
+                provider = (
+                    "firebase" if str(user.google_sub).startswith("firebase:") else "google"
+                )
+                rows.append(
+                    {
+                        "user_id": user.user_id,
+                        "name": user.name,
+                        "email": user.email,
+                        "auth_provider": provider,
+                        "preferred_lang": user.preferred_lang,
+                        "privacy_consent_accepted": user.privacy_consent_accepted,
+                        "consent_timestamp": user.consent_timestamp,
+                        "created_at": user.created_at,
+                        "members_count": len(member_ids),
+                        "plans_count": plans_count,
+                        "reminders_count": reminders_count,
+                        "records_count": 0,
+                        "shares_count": 0,
+                    }
+                )
+            return rows

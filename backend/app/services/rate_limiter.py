@@ -70,6 +70,25 @@ def _client_key(request: Request) -> str:
     return "unknown"
 
 
+def enforce_rate_limit(
+    request: Request,
+    *,
+    scope: str,
+    limit: int,
+    settings: Settings,
+    window_seconds: int = 60,
+) -> None:
+    """Apply the shared limiter directly from a route that needs a custom scope."""
+    if not settings.rate_limit_enabled:
+        return
+    _RATE_LIMITER.check(
+        scope,
+        _client_key(request),
+        limit=limit,
+        window_seconds=window_seconds,
+    )
+
+
 def rate_limit_ocr(
     request: Request,
     settings: Settings = Depends(get_settings),

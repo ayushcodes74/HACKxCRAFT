@@ -13,7 +13,11 @@ Security rules:
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
+import secrets
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -29,6 +33,127 @@ _VALID_GOOGLE_ISSUERS = frozenset(
     {"accounts.google.com", "https://accounts.google.com"}
 )
 _FIREBASE_ISSUER_PREFIX = "https://securetoken.google.com/"
+_ADMIN_TOKEN_PREFIX = "adm1."
+_ADMIN_SESSION_TTL_SECONDS = 8 * 3600
+_EPHEMERAL_ADMIN_SECRET = secrets.token_bytes(32)
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(encoded: str) -> bytes:
+    padded = encoded + "=" * (-len(encoded) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def hash_admin_password(password: str, *, iterations: int = 200_000) -> str:
+    """Hash an admin password with PBKDF2-SHA256 and a random 16-byte salt."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${_b64url_encode(salt)}${_b64url_encode(digest)}"
+
+
+def verify_admin_password(password: str, settings: Settings) -> bool:
+    """Constant-time verification against ADMIN_PASSWORD_HASH (preferred) or ADMIN_PASSWORD."""
+    if not password:
+        return False
+    if settings.admin_password_hash:
+        parts = settings.admin_password_hash.split("$")
+        if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+            return False
+        try:
+            iterations = int(parts[1])
+            salt = _b64url_decode(parts[2])
+            expected = _b64url_decode(parts[3])
+        except (ValueError, UnicodeDecodeError):
+            return False
+        if iterations < 10_000 or not salt or not expected:
+            return False
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+        return hmac.compare_digest(actual, expected)
+    if settings.admin_password:
+        return hmac.compare_digest(
+            password.encode("utf-8"), settings.admin_password.encode("utf-8")
+        )
+    return False
+
+
+def _get_admin_signing_key(settings: Settings) -> bytes:
+    if settings.admin_session_secret:
+        return hashlib.sha256(settings.admin_session_secret.encode("utf-8")).digest()
+    return _EPHEMERAL_ADMIN_SECRET
+
+
+def issue_admin_session_token(
+    login_id: str,
+    settings: Settings,
+    *,
+    ttl_seconds: int = _ADMIN_SESSION_TTL_SECONDS,
+) -> tuple[str, int]:
+    """Issue a signed HMAC-SHA256 admin session token (`adm1.<payload>.<sig>`)."""
+    now = int(time.time())
+    exp = now + ttl_seconds
+    payload = {
+        "typ": "admin_session",
+        "sub": f"admin_login:{login_id}",
+        "login_id": login_id,
+        "iat": now,
+        "exp": exp,
+    }
+    payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    sig = hmac.new(
+        _get_admin_signing_key(settings),
+        f"{_ADMIN_TOKEN_PREFIX}{payload_b64}".encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    return f"{_ADMIN_TOKEN_PREFIX}{payload_b64}.{_b64url_encode(sig)}", exp
+
+
+def verify_admin_session_token(token: str, settings: Settings) -> VerifiedGoogleIdentity:
+    """Verify an HMAC-signed `adm1.` session token."""
+    if not token.startswith(_ADMIN_TOKEN_PREFIX):
+        raise UnauthorizedError(code="invalid_token", message="Invalid admin token.", details={})
+    body = token[len(_ADMIN_TOKEN_PREFIX) :]
+    parts = body.split(".")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise UnauthorizedError(code="invalid_token", message="Malformed admin session token.", details={})
+    payload_b64, sig_b64 = parts
+    expected_sig = hmac.new(
+        _get_admin_signing_key(settings),
+        f"{_ADMIN_TOKEN_PREFIX}{payload_b64}".encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise UnauthorizedError(code="invalid_token", message="Malformed admin token signature.", details={}) from exc
+    if not hmac.compare_digest(actual_sig, expected_sig):
+        raise UnauthorizedError(code="invalid_token", message="Invalid admin session token.", details={})
+    try:
+        claims = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise UnauthorizedError(code="invalid_token", message="Corrupt admin session token.", details={}) from exc
+    if not isinstance(claims, dict) or claims.get("typ") != "admin_session":
+        raise UnauthorizedError(code="invalid_token", message="Invalid admin token type.", details={})
+    exp = claims.get("exp")
+    if not isinstance(exp, int) or exp < int(time.time()):
+        raise UnauthorizedError(code="token_expired", message="Admin session expired. Please sign in again.", details={})
+    login_id = str(claims.get("login_id") or "").strip()
+    if not login_id:
+        raise UnauthorizedError(code="invalid_token", message="Admin token missing login_id.", details={})
+    return VerifiedGoogleIdentity(
+        google_sub=f"admin_login:{login_id}",
+        email=login_id if "@" in login_id else None,
+        name="Administrator",
+        auth_provider="admin_password",
+        email_verified=True,
+        sign_in_provider="admin_password",
+    )
+
+
+def is_admin_password_login_configured(settings: Settings) -> bool:
+    return bool(settings.admin_login_id and (settings.admin_password_hash or settings.admin_password))
 
 
 @dataclass(frozen=True)
@@ -388,14 +513,33 @@ def get_current_user(
 
 
 def require_admin_identity(
-    identity: VerifiedGoogleIdentity = Depends(get_current_identity),
+    authorization: str | None = Header(default=None, alias="Authorization"),
     settings: Settings = Depends(get_settings),
+    verifier: TokenVerifier = Depends(get_token_verifier),
+    firebase_verifier: FirebaseTokenVerifier = Depends(get_firebase_token_verifier),
 ) -> VerifiedGoogleIdentity:
-    """Enforce server-side admin allowlist against verified token claims only.
+    """Enforce admin auth via signed admin session token OR verified Firebase/Google allowlist.
 
     Never trusts ``is_admin``, ``role``, ``email``, or ``user_id`` from request bodies.
     Requires ``email_verified=True`` before honoring ``ADMIN_EMAILS``.
     """
+    token = _extract_bearer_token(authorization)
+    if token.startswith(_ADMIN_TOKEN_PREFIX):
+        if not is_admin_password_login_configured(settings):
+            raise ServiceUnavailableError(
+                code="admin_auth_not_configured",
+                message="Admin password login is not configured on this server.",
+                details={},
+            )
+        return verify_admin_session_token(token, settings)
+
+    identity = get_current_identity(
+        authorization=authorization,
+        settings=settings,
+        verifier=verifier,
+        firebase_verifier=firebase_verifier,
+    )
+
     if (
         not settings.admin_google_subs
         and not settings.admin_firebase_uids
@@ -405,8 +549,8 @@ def require_admin_identity(
             code="admin_auth_not_configured",
             message=(
                 "Admin authorization is not configured on this server. "
-                "Set ADMIN_FIREBASE_UIDS, ADMIN_GOOGLE_SUBS, or ADMIN_EMAILS "
-                "in the server environment."
+                "Set ADMIN_LOGIN_ID + ADMIN_PASSWORD_HASH or ADMIN_FIREBASE_UIDS / "
+                "ADMIN_GOOGLE_SUBS / ADMIN_EMAILS in the server environment."
             ),
             details={},
         )

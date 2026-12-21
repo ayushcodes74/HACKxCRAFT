@@ -1,335 +1,621 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch, formatInr, humanizeLabel } from "../api/client";
-import "./AdminPortal.css";
+import {
+  formatFirebaseAuthError,
+  isFirebaseConfigured,
+  signInWithEmail,
+  signInWithFirebaseGoogle,
+} from "../lib/firebase";
 
-const NAV_ITEMS = [
-  ["overview", "Overview"],
-  ["providers", "Healthcare Providers"],
-  ["pricing", "Pricing Management"],
-  ["enquiries", "Patient Enquiries"],
-  ["accounts", "Provider Accounts"],
-  ["partnerships", "Organisation Partnerships"],
-  ["pharmacy", "Pharmacy Partners"],
-  ["analytics", "Analytics"],
-  ["settings", "Settings"],
+const ADMIN_TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "hospitals", label: "Hospitals" },
+  { id: "add_hospital", label: "Add / Edit Hospital" },
+  { id: "labs", label: "Test Labs" },
+  { id: "add_lab", label: "Add / Edit Lab" },
+  { id: "doctors", label: "Doctors" },
+  { id: "users", label: "Registered Users" },
+  { id: "catalog", label: "Catalog & Costs" },
 ];
 
-const EMPTY_PROVIDER = {
+const EMPTY_HOSP_FORM = {
   hospital_id: "",
   name: "",
   category: "private",
   address: "",
-  latitude: "",
-  longitude: "",
+  latitude: "23.2338",
+  longitude: "77.4195",
   phone: "",
-  specialties: "",
-  facilities: "",
-  room_tiers: "",
-  emergency_available: false,
-  cashless_schemes: "",
-  abdm_enabled: false,
+  specialties: "General, Orthopedics",
+  facilities: "ICU, X-Ray, Pharmacy",
+  room_tiers: "General, Semi-Private, Private",
+  cashless_schemes: "PM-JAY, Private Insurance",
   rating: "",
-  operating_hours: "",
-  source: "synthetic_demo",
-  data_status: "synthetic",
-  last_verified: "",
+  operating_hours: "24x7",
+  emergency_available: true,
+  abdm_enabled: false,
 };
 
-const EMPTY_COST = {
-  cost_id: "",
-  hospital_id: "",
-  hospital_category: "private",
-  city_tier: "tier_2",
-  specialty: "",
-  treatment_name: "",
-  treatment_type: "surgery",
-  room_category: "semi_private",
-  cost_min_inr: "",
-  cost_expected_inr: "",
-  cost_max_inr: "",
-  est_diagnostics_inr: "",
-  est_medicines_inr: "",
-  est_followup_inr: "",
-  confidence_level: "medium",
-  data_source: "admin_portal_update",
+const EMPTY_LAB_FORM = {
+  lab_id: "",
+  name: "",
+  lab_type: "full_service",
+  address: "",
+  latitude: "23.2338",
+  longitude: "77.4195",
+  phone: "",
+  home_collection: true,
+  nabl_accredited: true,
+  report_turnaround_hrs: "12",
+  operating_hours: "7AM-9PM",
 };
 
-function splitCsv(value) {
-  return String(value || "")
+const EMPTY_TEST_FORM = {
+  test_id: "",
+  test_name: "",
+  category: "blood_panel",
+  lab_price_inr: "",
+  avg_hospital_price_inr: "",
+  fasting_required: false,
+};
+
+function GoogleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.81-.07-1.6-.21-2.36H12v4.47h6.44a5.51 5.51 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.57-5.15 3.57-8.73Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.29v3.11A12 12 0 0 0 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.29 14.3a7.21 7.21 0 0 1 0-4.6V6.59H1.29a12 12 0 0 0 0 10.82l4-3.11Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.59l4 3.11c.94-2.84 3.59-4.95 6.71-4.95Z"
+      />
+    </svg>
+  );
+}
+
+function nextId(items, key, prefix) {
+  let maxNum = 0;
+  for (const item of items || []) {
+    const m = String(item?.[key] || "").match(/(\d+)$/);
+    if (m) maxNum = Math.max(maxNum, Number(m[1]));
+  }
+  return `${prefix}${String(maxNum + 1).padStart(3, "0")}`;
+}
+
+function formatDateTime(val) {
+  if (!val) return "—";
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val);
+  return d.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function splitCsv(s) {
+  return String(s || "")
     .split(",")
-    .map((item) => item.trim())
+    .map((x) => x.trim())
     .filter(Boolean);
 }
 
-function MetricCard({ label, value, detail, tone = "green" }) {
-  return (
-    <article className={`ap-metric ap-metric-${tone}`}>
-      <span className="ap-metric-label">{label}</span>
-      <strong>{value ?? "—"}</strong>
-      {detail ? <small>{detail}</small> : null}
-    </article>
+export default function AdminPage({
+  onBack,
+  onBackToLanding,
+  auth,
+  isRealAuth = false,
+  onFirebaseAuthSuccess,
+  onSignOut,
+}) {
+  const [adminToken, setAdminToken] = useState(
+    () => sessionStorage.getItem("arogya_admin_token") || ""
   );
-}
+  const [sessionInfo, setSessionInfo] = useState(null);
+  const [activeTab, setActiveTab] = useState("overview");
+  const [catalogSubTab, setCatalogSubTab] = useState("costs");
 
-function EmptyState({ title, description, endpoint }) {
-  return (
-    <div className="ap-empty">
-      <span className="ap-empty-mark">i</span>
-      <div>
-        <h3>{title}</h3>
-        <p>{description}</p>
-        {endpoint ? <code>{endpoint}</code> : null}
-      </div>
-    </div>
-  );
-}
-
-export default function AdminPage({ onBack }) {
-  const [activeSection, setActiveSection] = useState("overview");
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [adminToken, setAdminToken] = useState(() => sessionStorage.getItem("arogya_admin_token") || "");
-  const [analytics, setAnalytics] = useState(null);
+  // Data slices
+  const [overview, setOverview] = useState(null);
   const [hospitals, setHospitals] = useState([]);
   const [labs, setLabs] = useState([]);
+  const [doctors, setDoctors] = useState([]);
+  const [usersData, setUsersData] = useState({ db_available: false, users: [], message: null });
   const [costs, setCosts] = useState([]);
-  const [stores, setStores] = useState([]);
+  const [catalog, setCatalog] = useState({
+    insurance_rules: [],
+    medicines: [],
+    jan_aushadhi_stores: [],
+    ambulances: [],
+    blood_banks: [],
+  });
+
+  // UI feedback
+  const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+  const [authError, setAuthError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [toast, setToast] = useState("");
-  const [error, setError] = useState("");
-  const [providerSearch, setProviderSearch] = useState("");
-  const [providerCategory, setProviderCategory] = useState("");
-  const [providerCity, setProviderCity] = useState("");
-  const [providerType, setProviderType] = useState("all");
-  const [providerModal, setProviderModal] = useState(false);
-  const [providerForm, setProviderForm] = useState(EMPTY_PROVIDER);
-  const [editingProviderId, setEditingProviderId] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+
+  // Admin Login ID & Password form
+  const [loginId, setLoginId] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Optional Firebase / Google Admin login
+  const [fbEmail, setFbEmail] = useState("");
+  const [fbPassword, setFbPassword] = useState("");
+
+  // Filters
+  const [hospSearch, setHospSearch] = useState("");
+  const [hospCatFilter, setHospCatFilter] = useState("all");
+  const [labSearch, setLabSearch] = useState("");
+  const [labTypeFilter, setLabTypeFilter] = useState("all");
+  const [expandedLabId, setExpandedLabId] = useState("");
+  const [docSearch, setDocSearch] = useState("");
+  const [docSpecFilter, setDocSpecFilter] = useState("all");
+  const [docHospFilter, setDocHospFilter] = useState("all");
+  const [userSearch, setUserSearch] = useState("");
   const [costSearch, setCostSearch] = useState("");
-  const [costModal, setCostModal] = useState(false);
-  const [costForm, setCostForm] = useState(EMPTY_COST);
 
-  const authHeaders = () => {
-    const headers = { "Content-Type": "application/json" };
-    if (adminToken.trim()) headers.Authorization = `Bearer ${adminToken.trim()}`;
-    return headers;
-  };
+  // Hospital Create/Edit form
+  const [editHospId, setEditHospId] = useState("");
+  const [hospForm, setHospForm] = useState(EMPTY_HOSP_FORM);
 
-  const loadData = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const [analyticsRes, hospitalsRes, labsRes, costsRes, storesRes] =
-        await Promise.all([
-          apiFetch("/api/admin/analytics", { headers: authHeaders() }),
-          apiFetch("/api/admin/hospitals", { headers: authHeaders() }),
-          apiFetch("/api/admin/labs", { headers: authHeaders() }),
-          apiFetch("/api/admin/costs", { headers: authHeaders() }),
-          apiFetch("/api/medicines/jan-aushadhi/stores?limit=100"),
+  // Lab Create/Edit form
+  const [editLabId, setEditLabId] = useState("");
+  const [labForm, setLabForm] = useState(EMPTY_LAB_FORM);
+
+  // Add Test Price inline form (inside Test Labs tab)
+  const [addTestLabId, setAddTestLabId] = useState("");
+  const [testForm, setTestForm] = useState(EMPTY_TEST_FORM);
+
+  // Cost Edit form
+  const [costId, setCostId] = useState("COST_001");
+  const [costHospitalId, setCostHospitalId] = useState("");
+  const [costCityTier, setCostCityTier] = useState("tier_2");
+  const [costTreatment, setCostTreatment] = useState("Total Knee Replacement (Unilateral)");
+  const [costType, setCostType] = useState("surgery");
+  const [costSpecialty, setCostSpecialty] = useState("Orthopedics");
+  const [costCategory, setCostCategory] = useState("private");
+  const [costRoom, setCostRoom] = useState("semi_private");
+  const [costMin, setCostMin] = useState("145000");
+  const [costExpected, setCostExpected] = useState("175000");
+  const [costMax, setCostMax] = useState("215000");
+  const [costDiag, setCostDiag] = useState("");
+  const [costMeds, setCostMeds] = useState("");
+  const [costFollowup, setCostFollowup] = useState("");
+  const [costConfidence, setCostConfidence] = useState("medium");
+  const [costDataSource, setCostDataSource] = useState("admin_portal_update");
+
+  const authHeaders = useCallback(
+    (tokenOverride = "") => {
+      const headers = { "Content-Type": "application/json" };
+      const effective = (tokenOverride || adminToken || "").trim();
+      if (effective) {
+        headers.Authorization = `Bearer ${effective}`;
+      }
+      return headers;
+    },
+    [adminToken]
+  );
+
+  const fetchAllAdminData = useCallback(
+    async (tokenOverride = "") => {
+      setLoading(true);
+      setAuthError("");
+      setErrorMsg("");
+      const headers = authHeaders(tokenOverride);
+      const reqOpts = { requireAuth: true, headers };
+      try {
+        const sessRes = await apiFetch("/api/admin/session", reqOpts);
+        setSessionInfo(sessRes.data);
+
+        const [ovRes, hRes, lRes, dRes, uRes, cRes, catRes] = await Promise.all([
+          apiFetch("/api/admin/overview", reqOpts),
+          apiFetch("/api/admin/hospitals", reqOpts),
+          apiFetch("/api/admin/labs", reqOpts),
+          apiFetch("/api/admin/doctors", reqOpts),
+          apiFetch("/api/admin/users", reqOpts),
+          apiFetch("/api/admin/costs", reqOpts),
+          apiFetch("/api/admin/catalog", reqOpts),
         ]);
-      setAnalytics(analyticsRes.data);
-      setHospitals(hospitalsRes.data || []);
-      setLabs(labsRes.data || []);
-      setCosts(costsRes.data || []);
-      setStores(storesRes.data || []);
+
+        const hospList = hRes.data || [];
+        const labList = lRes.data || [];
+        setOverview(ovRes.data);
+        setHospitals(hospList);
+        setLabs(labList);
+        setDoctors(dRes.data || []);
+        setUsersData(uRes.data || { db_available: false, users: [], message: null });
+        setCosts(cRes.data || []);
+        setCatalog(
+          catRes.data || {
+            insurance_rules: [],
+            medicines: [],
+            jan_aushadhi_stores: [],
+            ambulances: [],
+            blood_banks: [],
+          }
+        );
+        setHospForm((prev) =>
+          prev.hospital_id ? prev : { ...prev, hospital_id: nextId(hospList, "hospital_id", "HOSP_") }
+        );
+        setLabForm((prev) =>
+          prev.lab_id ? prev : { ...prev, lab_id: nextId(labList, "lab_id", "LAB_") }
+        );
+        return true;
+      } catch (err) {
+        setSessionInfo(null);
+        setOverview(null);
+        setAuthError(err.message);
+        return false;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [authHeaders]
+  );
+
+  useEffect(() => {
+    const hasToken = Boolean((adminToken || "").trim());
+    if (hasToken || isRealAuth) {
+      fetchAllAdminData();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRealAuth]);
+
+  const handlePasswordLogin = async (e) => {
+    e.preventDefault();
+    setAuthError("");
+    setStatusMsg("");
+    if (!loginId.trim() || !loginPassword) {
+      setAuthError("Enter both admin login ID and password.");
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await apiFetch("/api/admin/login", {
+        method: "POST",
+        requireAuth: false,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ login_id: loginId.trim(), password: loginPassword }),
+      });
+      const tok = res.data?.token || "";
+      sessionStorage.setItem("arogya_admin_token", tok);
+      setAdminToken(tok);
+      setLoginPassword("");
+      const ok = await fetchAllAdminData(tok);
+      if (ok) {
+        setStatusMsg(`Signed in as ${res.data?.admin_id || loginId.trim()}.`);
+        setActiveTab("overview");
+      }
     } catch (err) {
-      setError(err.message || "Unable to load portal data.");
+      setAuthError(err.message);
     } finally {
-      setLoading(false);
+      setAuthBusy(false);
     }
   };
 
-  useEffect(() => {
-    loadData();
-  }, []);
+  const handleAdminEmailLogin = async (e) => {
+    e.preventDefault();
+    setAuthError("");
+    setStatusMsg("");
+    if (!fbEmail.trim() || !fbPassword) {
+      setAuthError("Enter both Firebase admin email and password.");
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const { user, idToken } = await signInWithEmail(fbEmail, fbPassword);
+      onFirebaseAuthSuccess?.(user, idToken);
+      setFbPassword("");
+      const ok = await fetchAllAdminData(idToken);
+      if (ok) {
+        setStatusMsg(`Signed in as ${user.email}. Admin access verified.`);
+      }
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
-  const saveToken = (event) => {
-    event.preventDefault();
-    if (adminToken.trim()) {
-      sessionStorage.setItem("arogya_admin_token", adminToken.trim());
+  const handleAdminGoogleLogin = async () => {
+    setAuthError("");
+    setStatusMsg("");
+    setAuthBusy(true);
+    try {
+      const { user, idToken } = await signInWithFirebaseGoogle();
+      onFirebaseAuthSuccess?.(user, idToken);
+      const ok = await fetchAllAdminData(idToken);
+      if (ok) {
+        setStatusMsg(`Signed in as ${user.email}. Admin access verified.`);
+      }
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSaveToken = async (e) => {
+    e.preventDefault();
+    const cleaned = adminToken.trim();
+    if (cleaned) {
+      sessionStorage.setItem("arogya_admin_token", cleaned);
     } else {
       sessionStorage.removeItem("arogya_admin_token");
     }
-    loadData();
+    setStatusMsg("");
+    await fetchAllAdminData(cleaned);
   };
 
-  const providerRows = useMemo(() => {
-    const hospitalsRows = hospitals.map((item) => ({
-      ...item,
-      provider_type: "Hospital",
-      city: item.address || "City unavailable",
-      verification: item.data_status === "verified" ? "Verified" : item.data_status === "unverified" ? "Unverified" : "Synthetic",
-      active: "Data unavailable",
-    }));
-    const labRows = labs.map((item) => ({
-      ...item,
-      provider_type: "Diagnostic Laboratory",
-      city: item.address || "City unavailable",
-      verification: item.data_status === "verified" ? "Verified" : item.data_status === "unverified" ? "Unverified" : "Synthetic",
-      active: "Data unavailable",
-    }));
-    return [...hospitalsRows, ...labRows].filter((item) => {
-      const matchesSearch =
-        `${item.name || ""} ${item.address || ""}`.toLowerCase().includes(providerSearch.toLowerCase());
-      const matchesType =
-        providerType === "all" ||
-        (providerType === "hospitals" && item.provider_type === "Hospital") ||
-        (providerType === "labs" && item.provider_type === "Diagnostic Laboratory");
-      const matchesCategory =
-        !providerCategory ||
-        (item.category || "").toLowerCase() === providerCategory.toLowerCase();
-      const matchesCity =
-        !providerCity ||
-        (item.address || "").toLowerCase().includes(providerCity.toLowerCase());
-      return matchesSearch && matchesType && matchesCategory && matchesCity;
+  const handleAdminSignOut = async () => {
+    const wasPasswordAuth = sessionInfo?.auth_provider === "admin_password";
+    sessionStorage.removeItem("arogya_admin_token");
+    setAdminToken("");
+    setSessionInfo(null);
+    setOverview(null);
+    setAuthError("");
+    setStatusMsg("");
+    setErrorMsg("");
+    setActiveTab("overview");
+    if (!wasPasswordAuth) {
+      await onSignOut?.();
+    }
+  };
+
+  // --- Hospital actions ---
+  const openNewHospitalForm = () => {
+    setEditHospId("");
+    setHospForm({ ...EMPTY_HOSP_FORM, hospital_id: nextId(hospitals, "hospital_id", "HOSP_") });
+    setStatusMsg("");
+    setErrorMsg("");
+    setActiveTab("add_hospital");
+  };
+
+  const selectHospitalForEdit = (h) => {
+    setEditHospId(h.hospital_id);
+    setHospForm({
+      hospital_id: h.hospital_id,
+      name: h.name || "",
+      category: h.category || "private",
+      address: h.address || "",
+      latitude: h.latitude != null ? String(h.latitude) : "",
+      longitude: h.longitude != null ? String(h.longitude) : "",
+      phone: h.phone || "",
+      specialties: (h.specialties || []).join(", "),
+      facilities: (h.facilities || []).join(", "),
+      room_tiers: (h.room_tiers || []).join(", "),
+      cashless_schemes: (h.cashless_schemes || []).join(", "),
+      rating: h.rating != null ? String(h.rating) : "",
+      operating_hours: h.operating_hours || "",
+      emergency_available: Boolean(h.emergency_available),
+      abdm_enabled: Boolean(h.abdm_enabled),
     });
-  }, [hospitals, labs, providerSearch, providerType, providerCategory, providerCity]);
-
-  const filteredCosts = useMemo(() => {
-    const query = costSearch.toLowerCase();
-    return costs.filter((item) =>
-      `${item.treatment_name || ""} ${item.hospital_id || ""} ${item.specialty || ""}`
-        .toLowerCase()
-        .includes(query)
-    );
-  }, [costs, costSearch]);
-
-  const openNewProvider = () => {
-    setEditingProviderId("");
-    setProviderForm({ ...EMPTY_PROVIDER, hospital_id: `HOSP_${Date.now().toString().slice(-6)}` });
-    setProviderModal(true);
+    setStatusMsg("");
+    setErrorMsg("");
+    setActiveTab("add_hospital");
   };
 
-  const openEditProvider = (provider) => {
-    if (provider.provider_type !== "Hospital") return;
-    setEditingProviderId(provider.hospital_id);
-    setProviderForm({
-      ...EMPTY_PROVIDER,
-      hospital_id: provider.hospital_id,
-      name: provider.name || "",
-      category: provider.category || "private",
-      address: provider.address || "",
-      latitude: provider.latitude ?? "",
-      longitude: provider.longitude ?? "",
-      phone: provider.phone || "",
-      specialties: (provider.specialties || []).join(", "),
-      facilities: (provider.facilities || []).join(", "),
-      room_tiers: (provider.room_tiers || []).join(", "),
-      emergency_available: Boolean(provider.emergency_available),
-      cashless_schemes: (provider.cashless_schemes || []).join(", "),
-      abdm_enabled: Boolean(provider.abdm_enabled),
-      rating: provider.rating ?? "",
-      operating_hours: provider.operating_hours || "",
-      source: provider.source || "synthetic_demo",
-      data_status: provider.data_status || "synthetic",
-      last_verified: provider.last_verified || "",
-    });
-    setProviderModal(true);
-  };
-
-  const saveProvider = async (event) => {
-    event.preventDefault();
-    setError("");
-    setToast("");
-    if (!providerForm.name.trim() || !providerForm.address.trim()) {
-      setError("Provider name and address are required.");
-      return;
-    }
-    if (!providerForm.hospital_id.trim()) {
-      setError("Hospital ID is required.");
-      return;
-    }
-    const latitude = providerForm.latitude === "" ? null : Number(providerForm.latitude);
-    const longitude = providerForm.longitude === "" ? null : Number(providerForm.longitude);
-    if ((latitude === null) !== (longitude === null)) {
-      setError("Latitude and longitude must be supplied together.");
-      return;
-    }
-    if (latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) {
-      setError("Latitude must be between -90 and 90.");
-      return;
-    }
-    if (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) {
-      setError("Longitude must be between -180 and 180.");
-      return;
-    }
-    if (!window.confirm(editingProviderId ? "Save this hospital listing change?" : "Create this hospital listing?")) {
+  const handleHospitalSubmit = async (e) => {
+    e.preventDefault();
+    setStatusMsg("");
+    setErrorMsg("");
+    if (!hospForm.name.trim() || !hospForm.address.trim()) {
+      setErrorMsg("Hospital name and address are required.");
       return;
     }
     const payload = {
-      name: providerForm.name.trim(),
-      category: providerForm.category,
-      address: providerForm.address.trim(),
-      latitude,
-      longitude,
-      phone: providerForm.phone.trim() || null,
-      specialties: splitCsv(providerForm.specialties),
-      facilities: splitCsv(providerForm.facilities),
-      room_tiers: splitCsv(providerForm.room_tiers),
-      emergency_available: providerForm.emergency_available,
-      cashless_schemes: splitCsv(providerForm.cashless_schemes),
-      abdm_enabled: providerForm.abdm_enabled,
-      source: providerForm.source,
-      data_status: providerForm.data_status,
-      last_verified: providerForm.last_verified || null,
+      name: hospForm.name.trim(),
+      category: hospForm.category,
+      address: hospForm.address.trim(),
+      latitude: hospForm.latitude !== "" ? Number(hospForm.latitude) : null,
+      longitude: hospForm.longitude !== "" ? Number(hospForm.longitude) : null,
+      phone: hospForm.phone.trim() || null,
+      specialties: splitCsv(hospForm.specialties),
+      facilities: splitCsv(hospForm.facilities),
+      room_tiers: splitCsv(hospForm.room_tiers),
+      emergency_available: hospForm.emergency_available,
+      cashless_schemes: splitCsv(hospForm.cashless_schemes),
+      abdm_enabled: hospForm.abdm_enabled,
+      rating: hospForm.rating !== "" ? Number(hospForm.rating) : null,
+      operating_hours: hospForm.operating_hours.trim() || null,
     };
     try {
-      if (editingProviderId) {
-        await apiFetch(`/api/admin/hospitals/${encodeURIComponent(editingProviderId)}`, {
+      if (editHospId) {
+        await apiFetch(`/api/admin/hospitals/${encodeURIComponent(editHospId)}`, {
           method: "PUT",
+          requireAuth: true,
           headers: authHeaders(),
           body: JSON.stringify(payload),
         });
-        setToast("Hospital listing updated.");
+        setStatusMsg(`Updated hospital ${editHospId} (${payload.name}).`);
       } else {
+        const hid = hospForm.hospital_id.trim();
         await apiFetch("/api/admin/hospitals", {
           method: "POST",
+          requireAuth: true,
           headers: authHeaders(),
-          body: JSON.stringify({ hospital_id: providerForm.hospital_id.trim(), ...payload }),
+          body: JSON.stringify({ hospital_id: hid, ...payload }),
         });
-        setToast("Hospital listing created.");
+        setStatusMsg(`Added hospital ${hid} (${payload.name}). Live in discovery.`);
       }
-      setProviderModal(false);
-      await loadData();
+      await fetchAllAdminData();
+      setEditHospId("");
+      setActiveTab("hospitals");
     } catch (err) {
       setError(err.message || "Unable to save provider.");
     }
   };
 
-  const openCostEditor = (cost) => {
-    setCostForm({
-      ...EMPTY_COST,
-      cost_id: cost.cost_id,
-      hospital_id: cost.hospital_id || "",
-      hospital_category: cost.hospital_category || "private",
-      city_tier: cost.city_tier || "tier_2",
-      specialty: cost.specialty || "",
-      treatment_name: cost.treatment_name || "",
-      treatment_type: cost.treatment_type || "surgery",
-      room_category: cost.room_category || "semi_private",
-      cost_min_inr: cost.cost_min_inr ?? "",
-      cost_expected_inr: cost.cost_expected_inr ?? "",
-      cost_max_inr: cost.cost_max_inr ?? "",
-      est_diagnostics_inr: cost.est_diagnostics_inr ?? "",
-      est_medicines_inr: cost.est_medicines_inr ?? "",
-      est_followup_inr: cost.est_followup_inr ?? "",
-      confidence_level: cost.confidence_level || "medium",
-      data_source: cost.data_source || "admin_portal_update",
-    });
-    setCostModal(true);
+  // --- Lab actions ---
+  const openNewLabForm = () => {
+    setEditLabId("");
+    setLabForm({ ...EMPTY_LAB_FORM, lab_id: nextId(labs, "lab_id", "LAB_") });
+    setStatusMsg("");
+    setErrorMsg("");
+    setActiveTab("add_lab");
   };
 
-  const saveCost = async (event) => {
-    event.preventDefault();
-    setError("");
-    setToast("");
-    const min = Number(costForm.cost_min_inr);
-    const expected = Number(costForm.cost_expected_inr);
-    const max = Number(costForm.cost_max_inr);
-    if (![min, expected, max].every((value) => Number.isFinite(value) && value >= 0)) {
-      setError("Cost values must be non-negative numbers.");
+  const selectLabForEdit = (lab) => {
+    setEditLabId(lab.lab_id);
+    setLabForm({
+      lab_id: lab.lab_id,
+      name: lab.name || "",
+      lab_type: lab.lab_type || "full_service",
+      address: lab.address || "",
+      latitude: lab.latitude != null ? String(lab.latitude) : "",
+      longitude: lab.longitude != null ? String(lab.longitude) : "",
+      phone: lab.phone || "",
+      home_collection: Boolean(lab.home_collection),
+      nabl_accredited: Boolean(lab.nabl_accredited),
+      report_turnaround_hrs:
+        lab.report_turnaround_hrs != null ? String(lab.report_turnaround_hrs) : "",
+      operating_hours: lab.operating_hours || "",
+    });
+    setStatusMsg("");
+    setErrorMsg("");
+    setActiveTab("add_lab");
+  };
+
+  const handleLabSubmit = async (e) => {
+    e.preventDefault();
+    setStatusMsg("");
+    setErrorMsg("");
+    if (!labForm.name.trim()) {
+      setErrorMsg("Lab name is required.");
       return;
     }
-    if (!(min <= expected && expected <= max)) {
-      setError("Cost range must satisfy minimum <= expected <= maximum.");
+    const payload = {
+      name: labForm.name.trim(),
+      lab_type: labForm.lab_type.trim() || "full_service",
+      address: labForm.address.trim() || null,
+      latitude: labForm.latitude !== "" ? Number(labForm.latitude) : null,
+      longitude: labForm.longitude !== "" ? Number(labForm.longitude) : null,
+      phone: labForm.phone.trim() || null,
+      home_collection: labForm.home_collection,
+      nabl_accredited: labForm.nabl_accredited,
+      report_turnaround_hrs:
+        labForm.report_turnaround_hrs !== "" ? Number(labForm.report_turnaround_hrs) : null,
+      operating_hours: labForm.operating_hours.trim() || null,
+    };
+    try {
+      if (editLabId) {
+        await apiFetch(`/api/admin/labs/${encodeURIComponent(editLabId)}`, {
+          method: "PUT",
+          requireAuth: true,
+          headers: authHeaders(),
+          body: JSON.stringify(payload),
+        });
+        setStatusMsg(`Updated diagnostic lab ${editLabId} (${payload.name}).`);
+      } else {
+        const lid = labForm.lab_id.trim();
+        await apiFetch("/api/admin/labs", {
+          method: "POST",
+          requireAuth: true,
+          headers: authHeaders(),
+          body: JSON.stringify({ lab_id: lid, ...payload }),
+        });
+        setStatusMsg(`Added diagnostic lab ${lid} (${payload.name}). Live in labs discovery.`);
+      }
+      await fetchAllAdminData();
+      setEditLabId("");
+      setActiveTab("labs");
+    } catch (err) {
+      setErrorMsg(err.message);
+    }
+  };
+
+  const openAddTestForLab = (labId) => {
+    const allTests = labs.flatMap((l) => l.tests || []);
+    setAddTestLabId(labId);
+    setExpandedLabId(labId);
+    setTestForm({
+      ...EMPTY_TEST_FORM,
+      test_id: nextId(allTests, "test_id", "TEST_"),
+    });
+    setErrorMsg("");
+    setStatusMsg("");
+  };
+
+  const handleAddTestSubmit = async (e) => {
+    e.preventDefault();
+    if (!addTestLabId) return;
+    setErrorMsg("");
+    setStatusMsg("");
+    try {
+      await apiFetch(`/api/admin/labs/${encodeURIComponent(addTestLabId)}/tests`, {
+        method: "POST",
+        requireAuth: true,
+        headers: authHeaders(),
+        body: JSON.stringify({
+          test_id: testForm.test_id.trim(),
+          test_name: testForm.test_name.trim(),
+          category: testForm.category.trim(),
+          lab_price_inr: Number(testForm.lab_price_inr),
+          avg_hospital_price_inr:
+            testForm.avg_hospital_price_inr !== ""
+              ? Number(testForm.avg_hospital_price_inr)
+              : null,
+          fasting_required: testForm.fasting_required,
+        }),
+      });
+      setStatusMsg(`Added test "${testForm.test_name.trim()}" to ${addTestLabId}.`);
+      setAddTestLabId("");
+      setTestForm(EMPTY_TEST_FORM);
+      await fetchAllAdminData();
+    } catch (err) {
+      setErrorMsg(err.message);
+    }
+  };
+
+  // --- Cost actions ---
+  const selectCostForEdit = (c) => {
+    setCostId(c.cost_id);
+    setCostHospitalId(c.hospital_id || "");
+    setCostCityTier(c.city_tier || "tier_2");
+    setCostTreatment(c.treatment_name || "");
+    setCostType(c.treatment_type || "surgery");
+    setCostSpecialty(c.specialty || "");
+    setCostCategory(c.hospital_category || "private");
+    setCostRoom(c.room_category || "semi_private");
+    setCostMin(c.cost_min_inr != null ? String(c.cost_min_inr) : "0");
+    setCostExpected(c.cost_expected_inr != null ? String(c.cost_expected_inr) : "0");
+    setCostMax(c.cost_max_inr != null ? String(c.cost_max_inr) : "0");
+    setCostDiag(c.est_diagnostics_inr != null ? String(c.est_diagnostics_inr) : "");
+    setCostMeds(c.est_medicines_inr != null ? String(c.est_medicines_inr) : "");
+    setCostFollowup(c.est_followup_inr != null ? String(c.est_followup_inr) : "");
+    setCostConfidence(c.confidence_level || "medium");
+    setCostDataSource(c.data_source || "admin_portal_update");
+    setStatusMsg("");
+    setErrorMsg("");
+    setActiveTab("catalog");
+    setCatalogSubTab("costs");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleCostSubmit = async (e) => {
+    e.preventDefault();
+    setStatusMsg("");
+    setErrorMsg("");
+    const minV = Number(costMin);
+    const expV = Number(costExpected);
+    const maxV = Number(costMax);
+    if (minV < 0 || expV < minV || maxV < expV) {
+      setErrorMsg("Cost range must satisfy 0 <= Min <= Expected <= Max.");
       return;
     }
     if (!window.confirm("Save this change to the indicative treatment-cost record?")) return;
@@ -337,6 +623,7 @@ export default function AdminPage({ onBack }) {
     try {
       await apiFetch(`/api/admin/costs/${encodeURIComponent(costForm.cost_id)}`, {
         method: "PUT",
+        requireAuth: true,
         headers: authHeaders(),
         body: JSON.stringify({
           hospital_id: costForm.hospital_id.trim() || null,
@@ -356,377 +643,1678 @@ export default function AdminPage({ onBack }) {
           data_source: costForm.data_source.trim(),
         }),
       });
-      setToast("Indicative treatment cost updated.");
-      setCostModal(false);
-      await loadData();
+      setStatusMsg(`Updated cost record ${costId.trim()} (${formatInr(expV)} expected).`);
+      await fetchAllAdminData();
     } catch (err) {
       setError(err.message || "Unable to update treatment cost.");
     }
   };
 
-  const counts = analytics?.catalog_counts || {};
-  const distributions = analytics?.distributions || {};
-  const categoryDistribution = distributions.hospital_category || {};
-  const labDistribution = distributions.lab_type || {};
+  // --- Filtered lists ---
+  const filteredHospitals = useMemo(() => {
+    const q = hospSearch.trim().toLowerCase();
+    return hospitals.filter((h) => {
+      if (hospCatFilter !== "all" && h.category !== hospCatFilter) return false;
+      if (!q) return true;
+      return [
+        h.hospital_id,
+        h.name,
+        h.address,
+        h.phone,
+        ...(h.specialties || []),
+        ...(h.cashless_schemes || []),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [hospitals, hospSearch, hospCatFilter]);
 
-  const selectSection = (section) => {
-    setActiveSection(section);
-    setMobileNavOpen(false);
+  const labTypes = useMemo(
+    () => Array.from(new Set(labs.map((l) => l.lab_type).filter(Boolean))).sort(),
+    [labs]
+  );
+
+  const filteredLabs = useMemo(() => {
+    const q = labSearch.trim().toLowerCase();
+    return labs.filter((l) => {
+      if (labTypeFilter !== "all" && l.lab_type !== labTypeFilter) return false;
+      if (!q) return true;
+      return [
+        l.lab_id,
+        l.name,
+        l.lab_type,
+        l.address,
+        l.phone,
+        ...(l.tests || []).map((t) => t.test_name),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [labs, labSearch, labTypeFilter]);
+
+  const doctorSpecs = useMemo(
+    () => Array.from(new Set(doctors.map((d) => d.specialty).filter(Boolean))).sort(),
+    [doctors]
+  );
+
+  const filteredDoctors = useMemo(() => {
+    const q = docSearch.trim().toLowerCase();
+    return doctors.filter((d) => {
+      if (docSpecFilter !== "all" && d.specialty !== docSpecFilter) return false;
+      if (docHospFilter !== "all" && d.hospital_id !== docHospFilter) return false;
+      if (!q) return true;
+      return [
+        d.doctor_id,
+        d.name,
+        d.hospital_name,
+        d.specialty,
+        d.qualification,
+        ...(d.languages || []),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [doctors, docSearch, docSpecFilter, docHospFilter]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return (usersData.users || []).filter((u) => {
+      if (!q) return true;
+      return [u.user_id, u.name, u.email, u.auth_provider, u.preferred_lang]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [usersData.users, userSearch]);
+
+  const filteredCosts = useMemo(() => {
+    const q = costSearch.trim().toLowerCase();
+    return costs.filter((c) => {
+      if (!q) return true;
+      return [
+        c.cost_id,
+        c.hospital_id,
+        c.treatment_name,
+        c.specialty,
+        c.hospital_category,
+        c.treatment_type,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [costs, costSearch]);
+
+  const tabCounts = {
+    hospitals: hospitals.length,
+    labs: labs.length,
+    doctors: doctors.length,
+    users: usersData.users?.length || 0,
+    catalog:
+      costs.length +
+      (catalog.insurance_rules?.length || 0) +
+      (catalog.medicines?.length || 0) +
+      (catalog.jan_aushadhi_stores?.length || 0) +
+      (catalog.ambulances?.length || 0) +
+      (catalog.blood_banks?.length || 0),
   };
 
   return (
-    <div className="ap-shell">
-      <aside className={`ap-sidebar ${mobileNavOpen ? "open" : ""}`}>
-        <div className="ap-brand">
-          <div className="ap-brand-mark">AN</div>
+    <div className="app-shell adm-shell">
+      <header className="topbar" style={{ marginBottom: 14 }}>
+        <div className="brand">
+          <div className="brand-mark">A</div>
           <div>
             <h1>Arogya Admin Portal</h1>
-            <p>Server-side Firebase/Google ID Token &amp; Allowlist Protected Catalog Management</p>
+            <p>Full directory, hospital/lab management, doctors, users &amp; catalog console</p>
           </div>
         </div>
-        <nav className="ap-nav" aria-label="Admin portal navigation">
-          {NAV_ITEMS.map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={activeSection === id ? "active" : ""}
-              onClick={() => selectSection(id)}
-            >
-              {label}
+        <div className="topbar-right">
+          {sessionInfo && (
+            <span className="pill ok">
+              Admin: {sessionInfo.admin_id}
+            </span>
+          )}
+          {(sessionInfo || isRealAuth || adminToken) && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleAdminSignOut}>
+              Sign Out
             </button>
-          ))}
-        </nav>
-        <button type="button" className="ap-back" onClick={onBack}>
-          Back to patient workspace
-        </button>
-      </aside>
-
-      <main className="ap-main">
-        <header className="ap-header">
-          <button
-            type="button"
-            className="ap-menu"
-            onClick={() => setMobileNavOpen((open) => !open)}
-            aria-label="Toggle navigation"
-          >
-            Menu
+          )}
+          {onBackToLanding && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onBackToLanding}>
+              Landing Page
+            </button>
+          )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onBack}>
+            ← Back to Workspace
           </button>
-          <div>
-            <p>Administration</p>
-            <h1>{NAV_ITEMS.find(([id]) => id === activeSection)?.[1]}</h1>
+        </div>
+      </header>
+
+      {!sessionInfo ? (
+        <section className="signin-gate-card adm-login-card">
+          <div style={{ textAlign: "center", marginBottom: 16 }}>
+            <div className="signin-gate-kicker">Restricted · Administrator Access</div>
+            <h2>Admin Portal Sign In</h2>
+            <p className="muted" style={{ margin: 0 }}>
+              Sign in with your server-configured Admin Login ID &amp; password (or an allowlisted Google/Firebase account).
+            </p>
           </div>
-          <button type="button" className="ap-refresh" onClick={loadData} disabled={loading}>
-            {loading ? "Loading…" : "Refresh data"}
-          </button>
-        </header>
 
-        {toast ? <div className="ap-alert ap-alert-success" role="status">{toast}</div> : null}
-        {error ? <div className="ap-alert ap-alert-error" role="alert">{error}</div> : null}
-
-        {activeSection === "overview" && (
-          <div className="ap-content">
-            <div className="ap-metrics">
-              <MetricCard label="Hospitals" value={counts.total_hospitals} detail="Real catalog records" />
-              <MetricCard label="Diagnostic labs" value={counts.total_labs} detail="Real catalog records" tone="blue" />
-              <MetricCard label="Treatment cost records" value={counts.total_cost_records} detail="Indicative benchmark records" tone="gold" />
-              <MetricCard label="Jan Aushadhi stores" value={counts.total_jan_aushadhi_stores} detail="Listed records" tone="violet" />
+          {authError && (
+            <div className="alert alert-err" style={{ marginBottom: 12 }}>
+              {authError}
             </div>
+          )}
+          {statusMsg && (
+            <div className="alert alert-ok" style={{ marginBottom: 12 }}>
+              {statusMsg}
+            </div>
+          )}
 
-            <div className="ap-grid ap-grid-2">
-              <section className="ap-card">
-                <div className="ap-card-heading">
+          <form onSubmit={handlePasswordLogin}>
+            <div className="form-grid-2">
+              <label className="field span-all" htmlFor="adm-login-id">
+                Admin Login ID
+                <input
+                  id="adm-login-id"
+                  name="admin_login_id"
+                  type="text"
+                  autoComplete="username"
+                  placeholder="admin@arogya.local"
+                  value={loginId}
+                  onChange={(e) => setLoginId(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field span-all" htmlFor="adm-login-pw">
+                Admin Password
+                <div className="adm-pw-row">
+                  <input
+                    id="adm-login-pw"
+                    name="admin_login_password"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    placeholder="Enter admin password"
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setShowPassword((v) => !v)}
+                  >
+                    {showPassword ? "Hide" : "Show"}
+                  </button>
+                </div>
+              </label>
+            </div>
+            <div className="actions">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={authBusy || loading}
+                style={{ width: "100%" }}
+              >
+                {authBusy || loading ? "Verifying Admin Login..." : "Sign In to Admin Portal"}
+              </button>
+            </div>
+          </form>
+
+          {isFirebaseConfigured && (
+            <details style={{ marginTop: 18 }}>
+              <summary className="muted" style={{ cursor: "pointer", fontSize: "0.82rem", fontWeight: 600 }}>
+                Alternative: Sign in with Allowlisted Google / Firebase Account
+              </summary>
+              <div style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-google"
+                  disabled={authBusy || loading}
+                  onClick={handleAdminGoogleLogin}
+                >
+                  <GoogleIcon />
+                  <span>{authBusy ? "Signing in..." : "Continue with Google (Admin)"}</span>
+                </button>
+                <div className="auth-divider">
+                  <span>or Firebase email</span>
+                </div>
+                <form onSubmit={handleAdminEmailLogin}>
+                  <div className="form-grid-2">
+                    <label className="field span-all" htmlFor="adm-fb-email">
+                      Allowlisted Email
+                      <input
+                        id="adm-fb-email"
+                        type="email"
+                        placeholder="ops@example.com"
+                        value={fbEmail}
+                        onChange={(e) => setFbEmail(e.target.value)}
+                      />
+                    </label>
+                    <label className="field span-all" htmlFor="adm-fb-pw">
+                      Password
+                      <input
+                        id="adm-fb-pw"
+                        type="password"
+                        value={fbPassword}
+                        onChange={(e) => setFbPassword(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div className="actions">
+                    <button type="submit" className="btn btn-lime btn-sm" disabled={authBusy || loading}>
+                      Verify Firebase Admin
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </details>
+          )}
+
+          <details style={{ marginTop: 12 }}>
+            <summary className="muted" style={{ cursor: "pointer", fontSize: "0.8rem", fontWeight: 600 }}>
+              Advanced: Paste Admin / Firebase Bearer Token
+            </summary>
+            <form onSubmit={handleSaveToken} className="adm-inline-row" style={{ marginTop: 10 }}>
+              <input
+                aria-label="Bearer Token"
+                type="password"
+                autoComplete="off"
+                value={adminToken}
+                onChange={(e) => setAdminToken(e.target.value)}
+                placeholder="Paste admin or Firebase ID token"
+                style={{ flex: "1 1 240px" }}
+              />
+              <button type="submit" className="btn btn-secondary btn-sm" disabled={loading}>
+                Verify Token
+              </button>
+            </form>
+          </details>
+        </section>
+      ) : (
+        <>
+          <div className="adm-nav-wrap">
+            <nav className="adm-nav" role="tablist" aria-label="Admin portal sections">
+              {ADMIN_TABS.map((tab) => {
+                const count = tabCounts[tab.id];
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`adm-tab ${isActive ? "active" : ""}`}
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      if (tab.id === "add_hospital" && !editHospId) {
+                        setHospForm((p) => ({
+                          ...p,
+                          hospital_id: p.hospital_id || nextId(hospitals, "hospital_id", "HOSP_"),
+                        }));
+                      }
+                      if (tab.id === "add_lab" && !editLabId) {
+                        setLabForm((p) => ({
+                          ...p,
+                          lab_id: p.lab_id || nextId(labs, "lab_id", "LAB_"),
+                        }));
+                      }
+                    }}
+                  >
+                    <span>{tab.label}</span>
+                    {count != null && <span className="adm-tab-count">{count}</span>}
+                  </button>
+                );
+              })}
+            </nav>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={loading}
+              onClick={() => fetchAllAdminData()}
+            >
+              {loading ? "Refreshing…" : "Refresh All"}
+            </button>
+          </div>
+
+          {statusMsg && (
+            <div className="alert alert-ok" style={{ marginBottom: 12 }}>
+              {statusMsg}
+            </div>
+          )}
+          {errorMsg && (
+            <div className="alert alert-err" style={{ marginBottom: 12 }}>
+              {errorMsg}
+            </div>
+          )}
+
+          {/* ==================== 1. OVERVIEW ==================== */}
+          {activeTab === "overview" && (
+            <div className="adm-stack">
+              <section className="card">
+                <div className="card-header">
                   <div>
-                    <h2>Provider distribution</h2>
-                    <p>Hospital ownership categories</p>
+                    <h2>Catalog &amp; Platform Overview</h2>
+                    <p className="muted">
+                      Active backend: <strong>{overview?.repository_backend || "data"}</strong> · Auth:{" "}
+                      <strong>{humanizeLabel(sessionInfo.auth_provider)}</strong>
+                    </p>
+                  </div>
+                  <div className="adm-btn-group">
+                    <button type="button" className="btn btn-primary btn-sm" onClick={openNewHospitalForm}>
+                      + Add Hospital
+                    </button>
+                    <button type="button" className="btn btn-lime btn-sm" onClick={openNewLabForm}>
+                      + Add Test Lab
+                    </button>
                   </div>
                 </div>
-                {Object.keys(categoryDistribution).length ? (
-                  <div className="ap-bars">
-                    {Object.entries(categoryDistribution).map(([label, value]) => (
-                      <div className="ap-bar-row" key={label}>
-                        <span>{humanizeLabel(label)}</span>
-                        <div className="ap-bar-track"><div style={{ width: `${counts.total_hospitals ? (value / counts.total_hospitals) * 100 : 0}%` }} /></div>
-                        <strong>{value}</strong>
-                      </div>
+
+                <div className="adm-kpi-grid">
+                  {[
+                    { label: "Hospitals", value: overview?.catalog_counts?.total_hospitals ?? hospitals.length, tab: "hospitals" },
+                    { label: "24×7 Emergency", value: overview?.catalog_counts?.total_emergency_hospitals ?? "—", tab: "hospitals" },
+                    { label: "Doctors", value: overview?.catalog_counts?.total_doctors ?? doctors.length, tab: "doctors" },
+                    { label: "Test Labs", value: overview?.catalog_counts?.total_labs ?? labs.length, tab: "labs" },
+                    { label: "Lab Test Prices", value: overview?.catalog_counts?.total_lab_tests ?? "—", tab: "labs" },
+                    { label: "Cost Benchmarks", value: overview?.catalog_counts?.total_cost_records ?? costs.length, tab: "catalog" },
+                    { label: "Insurance Rules", value: overview?.catalog_counts?.total_insurance_rules ?? catalog.insurance_rules.length, tab: "catalog" },
+                    { label: "Medicines", value: overview?.catalog_counts?.total_medicines ?? catalog.medicines.length, tab: "catalog" },
+                    { label: "Jan Aushadhi Stores", value: overview?.catalog_counts?.total_jan_aushadhi_stores ?? catalog.jan_aushadhi_stores.length, tab: "catalog" },
+                    { label: "Ambulances", value: overview?.catalog_counts?.total_ambulances ?? catalog.ambulances.length, tab: "catalog" },
+                    { label: "Blood Banks", value: overview?.catalog_counts?.total_blood_banks ?? catalog.blood_banks.length, tab: "catalog" },
+                  ].map((kpi) => (
+                    <button
+                      key={kpi.label}
+                      type="button"
+                      className="adm-kpi-card"
+                      onClick={() => setActiveTab(kpi.tab)}
+                    >
+                      <span className="adm-kpi-label">{kpi.label}</span>
+                      <span className="adm-kpi-val">{kpi.value}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="card">
+                <div className="card-header">
+                  <div>
+                    <h2>Registered Users &amp; Activity</h2>
+                    <p className="muted">
+                      {overview?.user_db_available
+                        ? "Live PostgreSQL account totals (medical record contents stay private)."
+                        : "User database is currently disconnected; configure DATABASE_URL in backend/.env."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setActiveTab("users")}
+                  >
+                    View Users →
+                  </button>
+                </div>
+                <div className="adm-kpi-grid">
+                  {[
+                    { label: "Registered Users", value: overview?.user_counts?.total_users ?? "—" },
+                    { label: "Consented Users", value: overview?.user_counts?.consented_users ?? "—" },
+                    { label: "Family Members", value: overview?.user_counts?.total_members ?? "—" },
+                    { label: "Healthcare Plans", value: overview?.user_counts?.total_plans ?? "—" },
+                    { label: "Reminders", value: overview?.user_counts?.total_reminders ?? "—" },
+                    { label: "Health Records", value: overview?.user_counts?.total_records ?? "—" },
+                    { label: "QR Doctor Shares", value: overview?.user_counts?.total_shares ?? "—" },
+                  ].map((kpi) => (
+                    <div key={kpi.label} className="adm-kpi-card static">
+                      <span className="adm-kpi-label">{kpi.label}</span>
+                      <span className="adm-kpi-val">
+                        {overview?.user_db_available ? kpi.value : "—"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <div className="grid-2">
+                <section className="card">
+                  <h3 className="adm-subhead">Hospitals by Category</h3>
+                  <div className="chip-list">
+                    {Object.entries(overview?.hospital_categories || {}).map(([cat, count]) => (
+                      <span className="badge badge-solid" key={cat}>
+                        {humanizeLabel(cat)}: {count}
+                      </span>
                     ))}
                   </div>
-                ) : <EmptyState title="No provider distribution" description="No hospital category data is available." />}
-              </section>
-
-              <section className="ap-card">
-                <div className="ap-card-heading">
-                  <div>
-                    <h2>Data readiness</h2>
-                    <p>Available catalog and analytics status</p>
+                </section>
+                <section className="card">
+                  <h3 className="adm-subhead">Diagnostic Labs by Type</h3>
+                  <div className="chip-list">
+                    {Object.entries(overview?.lab_types || {}).map(([lt, count]) => (
+                      <span className="badge badge-ok" key={lt}>
+                        {humanizeLabel(lt)}: {count}
+                      </span>
+                    ))}
                   </div>
+                </section>
+              </div>
+
+              {(overview?.notes || []).length > 0 && (
+                <div className="alert alert-warn">
+                  <strong>Environment Notes:</strong>{" "}
+                  {(overview.notes || []).join(" · ")}
                 </div>
-                <div className="ap-status-list">
-                  <div><span>Provider catalog</span><b className="ap-status-ready">Available</b></div>
-                  <div><span>Patient enquiries</span><b className="ap-status-unavailable">Backend unavailable</b></div>
-                  <div><span>Usage and patient trends</span><b className="ap-status-unavailable">Data unavailable</b></div>
-                  <div><span>Subscription revenue</span><b className="ap-status-unavailable">Not implemented</b></div>
-                </div>
-              </section>
+              )}
             </div>
+          )}
 
-            {analytics?.notes?.length ? (
-              <section className="ap-card ap-notes">
-                <h2>Analytics notices</h2>
-                <ul>{analytics.notes.map((note) => <li key={note}>{note}</li>)}</ul>
-              </section>
-            ) : null}
-          </div>
-        )}
-
-        {activeSection === "providers" && (
-          <div className="ap-content">
-            <section className="ap-card">
-              <div className="ap-toolbar">
+          {/* ==================== 2. HOSPITALS ==================== */}
+          {activeTab === "hospitals" && (
+            <section className="card">
+              <div className="card-header">
                 <div>
-                  <h2>Healthcare provider management</h2>
-                  <p>{providerRows.length} matching listings</p>
+                  <h2>Registered Hospitals ({filteredHospitals.length} / {hospitals.length})</h2>
+                  <p className="muted">All hospitals across the catalog. Click Edit to update details live.</p>
                 </div>
-                <button type="button" className="ap-button ap-button-primary" onClick={openNewProvider}>
-                  Add hospital
+                <button type="button" className="btn btn-primary btn-sm" onClick={openNewHospitalForm}>
+                  + Add Hospital
                 </button>
               </div>
-              <div className="ap-filters">
-                <input aria-label="Search providers" placeholder="Search name or address" value={providerSearch} onChange={(e) => setProviderSearch(e.target.value)} />
-                <select aria-label="Provider type" value={providerType} onChange={(e) => setProviderType(e.target.value)}>
-                  <option value="all">All provider types</option>
-                  <option value="hospitals">Hospitals</option>
-                  <option value="labs">Diagnostic laboratories</option>
-                </select>
-                <select aria-label="Provider category" value={providerCategory} onChange={(e) => setProviderCategory(e.target.value)}>
-                  <option value="">All categories</option>
-                  <option value="govt">Government</option>
-                  <option value="trust">Trust</option>
-                  <option value="private">Private</option>
-                  <option value="corporate">Corporate</option>
-                </select>
-                <input aria-label="City" placeholder="Address/city filter" value={providerCity} onChange={(e) => setProviderCity(e.target.value)} />
+
+              <div className="adm-filter-bar">
+                <input
+                  type="search"
+                  placeholder="Search hospital name, ID, address, specialty, scheme…"
+                  value={hospSearch}
+                  onChange={(e) => setHospSearch(e.target.value)}
+                />
+                <div className="chip-list">
+                  {["all", "govt", "trust", "private", "corporate"].map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`policy-pill ${hospCatFilter === cat ? "active" : ""}`}
+                      onClick={() => setHospCatFilter(cat)}
+                    >
+                      {cat === "all" ? "All" : humanizeLabel(cat)}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="ap-table-wrap">
-                <table className="ap-table">
-                  <thead><tr><th>Provider</th><th>Type</th><th>Address / city</th><th>Verification</th><th>Active status</th><th>Source</th><th>Action</th></tr></thead>
+
+              <div className="table-wrap">
+                <table className="adm-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Hospital &amp; Address</th>
+                      <th>Category</th>
+                      <th>Contact &amp; Hours</th>
+                      <th>Specialties &amp; Facilities</th>
+                      <th>Rooms &amp; Cashless</th>
+                      <th>Flags</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
                   <tbody>
-                    {providerRows.map((provider) => (
-                      <tr key={`${provider.provider_type}-${provider.hospital_id || provider.lab_id}`}>
-                        <td><strong>{provider.name}</strong><small>{provider.hospital_id || provider.lab_id}</small></td>
-                        <td>{provider.provider_type}</td>
-                        <td>{provider.address || "Data unavailable"}</td>
-                        <td><span className={`ap-badge ${provider.data_status === "verified" ? "verified" : "neutral"}`}>{provider.verification}</span></td>
-                        <td>{provider.active}</td>
-                        <td><span>{provider.source || "Data unavailable"}</span><small>{provider.last_verified || "Last verified unavailable"}</small></td>
+                    {filteredHospitals.map((h) => (
+                      <tr key={h.hospital_id}>
+                        <td className="nowrap"><code>{h.hospital_id}</code></td>
+                        <td style={{ minWidth: 210 }}>
+                          <strong>{h.name}</strong>
+                          <div className="muted adm-cell-sub">{h.address || "—"}</div>
+                          {h.rating != null && (
+                            <span className="badge badge-warn" style={{ marginTop: 4 }}>
+                              ★ {Number(h.rating).toFixed(1)}
+                            </span>
+                          )}
+                        </td>
+                        <td><span className="badge badge-solid">{humanizeLabel(h.category)}</span></td>
+                        <td className="adm-cell-sub" style={{ minWidth: 130 }}>
+                          <div>{h.phone || "—"}</div>
+                          <div className="muted">{h.operating_hours || "—"}</div>
+                        </td>
+                        <td style={{ minWidth: 190 }}>
+                          <div className="adm-cell-sub">
+                            <strong>Spec:</strong> {(h.specialties || []).join(", ") || "—"}
+                          </div>
+                          <div className="adm-cell-sub muted">
+                            <strong>Fac:</strong> {(h.facilities || []).join(", ") || "—"}
+                          </div>
+                        </td>
+                        <td style={{ minWidth: 160 }}>
+                          <div className="adm-cell-sub">
+                            <strong>Rooms:</strong> {(h.room_tiers || []).join(", ") || "—"}
+                          </div>
+                          <div className="adm-cell-sub muted">
+                            <strong>Cashless:</strong> {(h.cashless_schemes || []).join(", ") || "—"}
+                          </div>
+                        </td>
                         <td>
-                          {provider.provider_type === "Hospital" ? (
-                            <button type="button" className="ap-button ap-button-secondary" onClick={() => openEditProvider(provider)}>Edit</button>
-                          ) : <span className="ap-muted">Read-only catalog</span>}
+                          <div className="adm-flag-col">
+                            {h.emergency_available && <span className="badge badge-err">24×7 ER</span>}
+                            {h.abdm_enabled && <span className="badge badge-ok">ABDM</span>}
+                            {!h.emergency_available && !h.abdm_enabled && <span className="muted">—</span>}
+                          </div>
+                        </td>
+                        <td className="adm-cell-sub">
+                          <span className="badge">{h.data_status || "unverified"}</span>
+                        </td>
+                        <td className="nowrap">
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => selectHospitalForEdit(h)}
+                          >
+                            Edit
+                          </button>
                         </td>
                       </tr>
                     ))}
-                  </tbody>
-                </table>
-                {!providerRows.length ? <EmptyState title="No matching providers" description="Try clearing one or more provider filters." /> : null}
-              </div>
-            </section>
-          </div>
-        )}
-
-        {activeSection === "pricing" && (
-          <div className="ap-content">
-            <section className="ap-card">
-              <div className="ap-toolbar">
-                <div><h2>Indicative treatment pricing</h2><p>{filteredCosts.length} matching records</p></div>
-                <input className="ap-search" aria-label="Search treatment costs" placeholder="Search treatment, specialty or hospital" value={costSearch} onChange={(e) => setCostSearch(e.target.value)} />
-              </div>
-              <div className="ap-table-wrap">
-                <table className="ap-table">
-                  <thead><tr><th>Treatment</th><th>Hospital / tier</th><th>Indicative range</th><th>Confidence</th><th>Source</th><th>Last verified</th><th>Action</th></tr></thead>
-                  <tbody>
-                    {filteredCosts.map((cost) => (
-                      <tr key={cost.cost_id}>
-                        <td><strong>{cost.treatment_name}</strong><small>{cost.specialty || "Specialty unavailable"} · {cost.treatment_type || "Type unavailable"}</small></td>
-                        <td>{cost.hospital_id || "Benchmark"}<small>{cost.city_tier || "Tier unavailable"}</small></td>
-                        <td><strong>{formatInr(cost.cost_min_inr)}–{formatInr(cost.cost_max_inr)}</strong><small>Expected {formatInr(cost.cost_expected_inr)}</small></td>
-                        <td>{humanizeLabel(cost.confidence_level)}</td>
-                        <td>{cost.data_source || "Data unavailable"}<small>{cost.source}</small></td>
-                        <td>{cost.last_verified || "Data unavailable"}</td>
-                        <td><button type="button" className="ap-button ap-button-secondary" onClick={() => openCostEditor(cost)}>Edit</button></td>
+                    {filteredHospitals.length === 0 && (
+                      <tr>
+                        <td colSpan={9} className="muted" style={{ textAlign: "center", padding: 20 }}>
+                          No hospitals match your filter.
+                        </td>
                       </tr>
-                    ))}
+                    )}
                   </tbody>
                 </table>
-                {!filteredCosts.length ? <EmptyState title="No treatment-cost records" description="No matching records are available in the configured repository." /> : null}
               </div>
             </section>
-          </div>
-        )}
+          )}
 
-        {activeSection === "enquiries" && (
-          <div className="ap-content">
-            <EmptyState
-              title="Patient enquiry management is unavailable"
-              description="The backend does not currently persist provider enquiries or expose a status workflow. Do not report enquiries as received or resolved until enquiry storage and authorised endpoints are implemented."
-              endpoint="Required: POST /api/provider-enquiries and protected provider/admin GET/PATCH routes"
-            />
-          </div>
-        )}
-
-        {activeSection === "accounts" && (
-          <div className="ap-content">
-            <EmptyState
-              title="Provider account onboarding is unavailable"
-              description="The existing authentication system verifies Firebase/Google users, but there is no provider-role model or provider-ownership workflow. Administrator allowlisting is separate from provider accounts."
-              endpoint="Required: provider role, organisation profile, listing ownership and provider JWT verification"
-            />
-          </div>
-        )}
-
-        {activeSection === "partnerships" && (
-          <div className="ap-content">
-            <EmptyState
-              title="Organisation partnership management is not yet backed by data"
-              description="This section is reserved for employer, college and NGO partnership records. No subscriptions, sponsors or paid ranking effects exist."
-              endpoint="Required: organisation and partnership database models plus CRUD endpoints"
-            />
-          </div>
-        )}
-
-        {activeSection === "pharmacy" && (
-          <div className="ap-content">
-            <section className="ap-card">
-              <div className="ap-toolbar">
-                <div><h2>Pharmacy partners</h2><p>{stores.length} Jan Aushadhi listings</p></div>
+          {/* ==================== 3. ADD / EDIT HOSPITAL ==================== */}
+          {activeTab === "add_hospital" && (
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2>{editHospId ? `Edit Hospital (${editHospId})` : "Add New Hospital"}</h2>
+                  <p className="muted">
+                    Changes are live immediately across Hospital Discovery &amp; Comparison. Note: in-memory catalog edits reset on backend restart.
+                  </p>
+                </div>
+                {editHospId && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={openNewHospitalForm}>
+                    Switch to Add New
+                  </button>
+                )}
               </div>
-              <div className="ap-table-wrap">
-                <table className="ap-table">
-                  <thead><tr><th>Store</th><th>Address</th><th>Phone</th><th>Listing status</th><th>Partnership status</th><th>Source</th></tr></thead>
-                  <tbody>
-                    {stores.map((store) => (
-                      <tr key={store.store_id}>
-                        <td><strong>{store.name}</strong><small>{store.store_id}</small></td>
-                        <td>{store.address || "Data unavailable"}</td>
-                        <td>{store.phone || "Data unavailable"}</td>
-                        <td><span className="ap-badge neutral">Listed</span></td>
-                        <td>Not verified as partner</td>
-                        <td>{store.source}<small>{store.last_verified || "Last verified unavailable"}</small></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {!stores.length ? <EmptyState title="No pharmacy listings" description="No Jan Aushadhi stores are available from the configured repository." /> : null}
-              </div>
-            </section>
-          </div>
-        )}
 
-        {activeSection === "analytics" && (
-          <div className="ap-content">
-            <div className="ap-metrics">
-              <MetricCard label="Active listings" value="Data unavailable" detail="No active/status field in the backend" />
-              <MetricCard label="Enquiry volume" value="Data unavailable" detail="No enquiry event store" tone="blue" />
-              <MetricCard label="Cost records" value={counts.total_cost_records} detail="Available catalog count" tone="gold" />
-              <MetricCard label="Registration trends" value="Data unavailable" detail="No timestamp/provider registration dataset" tone="violet" />
-            </div>
-            <div className="ap-grid ap-grid-2">
-              <section className="ap-card">
-                <h2>Lab category distribution</h2>
-                {Object.keys(labDistribution).length ? (
-                  <div className="ap-status-list">
-                    {Object.entries(labDistribution).map(([label, value]) => (
-                      <div key={label}><span>{humanizeLabel(label)}</span><b>{value}</b></div>
-                    ))}
-                  </div>
-                ) : <EmptyState title="No lab distribution" description="No laboratory category data is available." />}
-              </section>
-              <section className="ap-card">
-                <h2>Cost city-tier distribution</h2>
-                {distributions.cost_city_tier && Object.keys(distributions.cost_city_tier).length ? (
-                  <div className="ap-status-list">
-                    {Object.entries(distributions.cost_city_tier).map(([label, value]) => (
-                      <div key={label}><span>{humanizeLabel(label)}</span><b>{value}</b></div>
-                    ))}
-                  </div>
-                ) : <EmptyState title="No cost tier distribution" description="No city-tier data is available." />}
-              </section>
-            </div>
-          </div>
-        )}
-
-        {activeSection === "settings" && (
-          <div className="ap-content">
-            <section className="ap-card ap-settings">
-              <h2>Administrator authentication</h2>
-              <p>Server-side access is enforced with Firebase or Google ID tokens and the configured allowlist.</p>
-              <form onSubmit={saveToken}>
-                <label>
-                  Bearer token override
-                  <input type="password" value={adminToken} onChange={(e) => setAdminToken(e.target.value)} placeholder="Paste Firebase or Google ID token" />
-                </label>
-                <div className="ap-actions">
-                  <button type="submit" className="ap-button ap-button-primary">Authenticate and refresh</button>
-                  {adminToken ? (
-                    <button type="button" className="ap-button ap-button-secondary" onClick={() => { sessionStorage.removeItem("arogya_admin_token"); setAdminToken(""); }}>Clear override</button>
-                  ) : null}
+              <form onSubmit={handleHospitalSubmit}>
+                <div className="form-grid-2">
+                  {!editHospId && (
+                    <label className="field" htmlFor="adm-hosp-id">
+                      Hospital ID
+                      <input
+                        id="adm-hosp-id"
+                        value={hospForm.hospital_id}
+                        onChange={(e) => setHospForm((p) => ({ ...p, hospital_id: e.target.value }))}
+                        required
+                      />
+                    </label>
+                  )}
+                  <label className="field" htmlFor="adm-hosp-cat">
+                    Ownership Category
+                    <select
+                      id="adm-hosp-cat"
+                      value={hospForm.category}
+                      onChange={(e) => setHospForm((p) => ({ ...p, category: e.target.value }))}
+                    >
+                      <option value="govt">Govt</option>
+                      <option value="trust">Trust</option>
+                      <option value="private">Private</option>
+                      <option value="corporate">Corporate</option>
+                    </select>
+                  </label>
+                  <label className="field span-all" htmlFor="adm-hosp-name">
+                    Hospital Name *
+                    <input
+                      id="adm-hosp-name"
+                      value={hospForm.name}
+                      onChange={(e) => setHospForm((p) => ({ ...p, name: e.target.value }))}
+                      placeholder="e.g. City Care Multispecialty Hospital"
+                      required
+                    />
+                  </label>
+                  <label className="field span-all" htmlFor="adm-hosp-addr">
+                    Address *
+                    <input
+                      id="adm-hosp-addr"
+                      value={hospForm.address}
+                      onChange={(e) => setHospForm((p) => ({ ...p, address: e.target.value }))}
+                      placeholder="Street, Area, Bhopal, MP"
+                      required
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-hosp-lat">
+                    Latitude
+                    <input
+                      id="adm-hosp-lat"
+                      type="number"
+                      step="any"
+                      value={hospForm.latitude}
+                      onChange={(e) => setHospForm((p) => ({ ...p, latitude: e.target.value }))}
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-hosp-lng">
+                    Longitude
+                    <input
+                      id="adm-hosp-lng"
+                      type="number"
+                      step="any"
+                      value={hospForm.longitude}
+                      onChange={(e) => setHospForm((p) => ({ ...p, longitude: e.target.value }))}
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-hosp-phone">
+                    Phone
+                    <input
+                      id="adm-hosp-phone"
+                      value={hospForm.phone}
+                      onChange={(e) => setHospForm((p) => ({ ...p, phone: e.target.value }))}
+                      placeholder="+91-755-..."
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-hosp-hours">
+                    Operating Hours
+                    <input
+                      id="adm-hosp-hours"
+                      value={hospForm.operating_hours}
+                      onChange={(e) => setHospForm((p) => ({ ...p, operating_hours: e.target.value }))}
+                      placeholder="24x7"
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-hosp-rating">
+                    Rating (0–5, optional)
+                    <input
+                      id="adm-hosp-rating"
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="5"
+                      value={hospForm.rating}
+                      onChange={(e) => setHospForm((p) => ({ ...p, rating: e.target.value }))}
+                      placeholder="e.g. 4.3"
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-hosp-specs">
+                    Specialties (comma-separated)
+                    <input
+                      id="adm-hosp-specs"
+                      value={hospForm.specialties}
+                      onChange={(e) => setHospForm((p) => ({ ...p, specialties: e.target.value }))}
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-hosp-fac">
+                    Facilities (comma-separated)
+                    <input
+                      id="adm-hosp-fac"
+                      value={hospForm.facilities}
+                      onChange={(e) => setHospForm((p) => ({ ...p, facilities: e.target.value }))}
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-hosp-rooms">
+                    Room Tiers (comma-separated)
+                    <input
+                      id="adm-hosp-rooms"
+                      value={hospForm.room_tiers}
+                      onChange={(e) => setHospForm((p) => ({ ...p, room_tiers: e.target.value }))}
+                    />
+                  </label>
+                  <label className="field span-all" htmlFor="adm-hosp-schemes">
+                    Cashless Schemes (comma-separated)
+                    <input
+                      id="adm-hosp-schemes"
+                      value={hospForm.cashless_schemes}
+                      onChange={(e) => setHospForm((p) => ({ ...p, cashless_schemes: e.target.value }))}
+                    />
+                  </label>
+                  <label className="check-row" htmlFor="adm-hosp-emerg">
+                    <input
+                      id="adm-hosp-emerg"
+                      type="checkbox"
+                      checked={hospForm.emergency_available}
+                      onChange={(e) => setHospForm((p) => ({ ...p, emergency_available: e.target.checked }))}
+                    />
+                    <span>24×7 Emergency Available</span>
+                  </label>
+                  <label className="check-row" htmlFor="adm-hosp-abdm">
+                    <input
+                      id="adm-hosp-abdm"
+                      type="checkbox"
+                      checked={hospForm.abdm_enabled}
+                      onChange={(e) => setHospForm((p) => ({ ...p, abdm_enabled: e.target.checked }))}
+                    />
+                    <span>ABDM Enabled (Stored Flag)</span>
+                  </label>
+                </div>
+                <div className="actions">
+                  <button type="submit" className="btn btn-primary">
+                    {editHospId ? "Save Hospital Changes" : "Register Hospital"}
+                  </button>
+                  <button type="button" className="btn btn-secondary" onClick={() => setActiveTab("hospitals")}>
+                    Cancel
+                  </button>
                 </div>
               </form>
-              <div className="ap-note">
-                Configured server allowlist variables: <code>ADMIN_GOOGLE_SUBS</code>, <code>ADMIN_FIREBASE_UIDS</code>, <code>ADMIN_EMAILS</code>.
+            </section>
+          )}
+
+          {/* ==================== 4. TEST LABS ==================== */}
+          {activeTab === "labs" && (
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2>Registered Diagnostic Labs ({filteredLabs.length} / {labs.length})</h2>
+                  <p className="muted">Inspect lab accreditation, home collection, and all listed test prices. Add tests or edit any lab.</p>
+                </div>
+                <button type="button" className="btn btn-primary btn-sm" onClick={openNewLabForm}>
+                  + Add Test Lab
+                </button>
+              </div>
+
+              <div className="adm-filter-bar">
+                <input
+                  type="search"
+                  placeholder="Search lab name, ID, address, or test name…"
+                  value={labSearch}
+                  onChange={(e) => setLabSearch(e.target.value)}
+                />
+                <div className="chip-list">
+                  <button
+                    type="button"
+                    className={`policy-pill ${labTypeFilter === "all" ? "active" : ""}`}
+                    onClick={() => setLabTypeFilter("all")}
+                  >
+                    All
+                  </button>
+                  {labTypes.map((lt) => (
+                    <button
+                      key={lt}
+                      type="button"
+                      className={`policy-pill ${labTypeFilter === lt ? "active" : ""}`}
+                      onClick={() => setLabTypeFilter(lt)}
+                    >
+                      {humanizeLabel(lt)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="table-wrap">
+                <table className="adm-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Lab &amp; Address</th>
+                      <th>Type</th>
+                      <th>Contact &amp; Hours</th>
+                      <th>Features</th>
+                      <th>Turnaround</th>
+                      <th>Tests</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredLabs.map((lab) => {
+                      const isExpanded = expandedLabId === lab.lab_id;
+                      const isAddingTest = addTestLabId === lab.lab_id;
+                      return (
+                        <React.Fragment key={lab.lab_id}>
+                          <tr>
+                            <td className="nowrap"><code>{lab.lab_id}</code></td>
+                            <td style={{ minWidth: 210 }}>
+                              <strong>{lab.name}</strong>
+                              <div className="muted adm-cell-sub">{lab.address || "—"}</div>
+                            </td>
+                            <td><span className="badge badge-solid">{humanizeLabel(lab.lab_type)}</span></td>
+                            <td className="adm-cell-sub">
+                              <div>{lab.phone || "—"}</div>
+                              <div className="muted">{lab.operating_hours || "—"}</div>
+                            </td>
+                            <td>
+                              <div className="adm-flag-col">
+                                {lab.nabl_accredited && <span className="badge badge-ok">NABL</span>}
+                                {lab.home_collection && <span className="badge badge-info">Home Collect</span>}
+                                {!lab.nabl_accredited && !lab.home_collection && <span className="muted">—</span>}
+                              </div>
+                            </td>
+                            <td className="nowrap adm-cell-sub">
+                              {lab.report_turnaround_hrs != null ? `${lab.report_turnaround_hrs} hrs` : "—"}
+                            </td>
+                            <td className="nowrap">
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => setExpandedLabId(isExpanded ? "" : lab.lab_id)}
+                              >
+                                {isExpanded ? "Hide" : "View"} ({lab.test_count})
+                              </button>
+                            </td>
+                            <td className="nowrap">
+                              <div className="adm-btn-group">
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => selectLabForEdit(lab)}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-lime btn-sm"
+                                  onClick={() => openAddTestForLab(lab.lab_id)}
+                                >
+                                  + Test
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr>
+                              <td colSpan={8} className="adm-nested-cell">
+                                {isAddingTest && (
+                                  <form onSubmit={handleAddTestSubmit} className="adm-inline-form">
+                                    <strong>Add Test Price to {lab.name} ({lab.lab_id})</strong>
+                                    <div className="adm-inline-form-grid">
+                                      <input
+                                        placeholder="Test ID"
+                                        value={testForm.test_id}
+                                        onChange={(e) => setTestForm((p) => ({ ...p, test_id: e.target.value }))}
+                                        required
+                                      />
+                                      <input
+                                        placeholder="Test Name (e.g. HbA1c)"
+                                        value={testForm.test_name}
+                                        onChange={(e) => setTestForm((p) => ({ ...p, test_name: e.target.value }))}
+                                        required
+                                      />
+                                      <input
+                                        placeholder="Category (blood_panel / imaging)"
+                                        value={testForm.category}
+                                        onChange={(e) => setTestForm((p) => ({ ...p, category: e.target.value }))}
+                                        required
+                                      />
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        placeholder="Lab Price (INR)"
+                                        value={testForm.lab_price_inr}
+                                        onChange={(e) => setTestForm((p) => ({ ...p, lab_price_inr: e.target.value }))}
+                                        required
+                                      />
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        placeholder="Avg Hospital Price (INR)"
+                                        value={testForm.avg_hospital_price_inr}
+                                        onChange={(e) => setTestForm((p) => ({ ...p, avg_hospital_price_inr: e.target.value }))}
+                                      />
+                                      <label className="check-row">
+                                        <input
+                                          type="checkbox"
+                                          checked={testForm.fasting_required}
+                                          onChange={(e) => setTestForm((p) => ({ ...p, fasting_required: e.target.checked }))}
+                                        />
+                                        <span>Fasting</span>
+                                      </label>
+                                    </div>
+                                    <div className="adm-btn-group">
+                                      <button type="submit" className="btn btn-primary btn-sm">Save Test</button>
+                                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAddTestLabId("")}>
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </form>
+                                )}
+
+                                {(lab.tests || []).length === 0 ? (
+                                  <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
+                                    No test prices registered for this lab yet.
+                                  </p>
+                                ) : (
+                                  <table className="adm-subtable">
+                                    <thead>
+                                      <tr>
+                                        <th>Test ID</th>
+                                        <th>Test Name</th>
+                                        <th>Category</th>
+                                        <th>Lab Price</th>
+                                        <th>Hospital Avg</th>
+                                        <th>Est. Saving</th>
+                                        <th>Fasting</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {lab.tests.map((t) => {
+                                        const saving =
+                                          t.avg_hospital_price_inr != null && t.lab_price_inr != null
+                                            ? t.avg_hospital_price_inr - t.lab_price_inr
+                                            : null;
+                                        return (
+                                          <tr key={t.test_id}>
+                                            <td><code>{t.test_id}</code></td>
+                                            <td><strong>{t.test_name}</strong></td>
+                                            <td>{humanizeLabel(t.category)}</td>
+                                            <td>{t.lab_price_inr != null ? formatInr(t.lab_price_inr) : "—"}</td>
+                                            <td>{t.avg_hospital_price_inr != null ? formatInr(t.avg_hospital_price_inr) : "—"}</td>
+                                            <td>
+                                              {saving != null && saving > 0 ? (
+                                                <span className="badge badge-ok">{formatInr(saving)}</span>
+                                              ) : (
+                                                "—"
+                                              )}
+                                            </td>
+                                            <td>{t.fasting_required ? "Yes" : "No"}</td>
+                                          </tr>
+                                        );
+                                      })}
+                                    </tbody>
+                                  </table>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                    {filteredLabs.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="muted" style={{ textAlign: "center", padding: 20 }}>
+                          No diagnostic labs match your filter.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
             </section>
-          </div>
-        )}
-      </main>
+          )}
 
-      {providerModal ? (
-        <div className="ap-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setProviderModal(false); }}>
-          <section className="ap-modal" role="dialog" aria-modal="true" aria-label="Hospital provider form">
-            <div className="ap-modal-heading"><div><h2>{editingProviderId ? "Edit hospital" : "Add hospital"}</h2><p>Supported by the existing hospital admin API.</p></div><button type="button" onClick={() => setProviderModal(false)}>Close</button></div>
-            <form onSubmit={saveProvider} className="ap-form">
-              <label>Hospital ID<input value={providerForm.hospital_id} disabled={Boolean(editingProviderId)} onChange={(e) => setProviderForm({ ...providerForm, hospital_id: e.target.value })} required /></label>
-              <label>Hospital name<input value={providerForm.name} onChange={(e) => setProviderForm({ ...providerForm, name: e.target.value })} required /></label>
-              <label>Category<select value={providerForm.category} onChange={(e) => setProviderForm({ ...providerForm, category: e.target.value })}><option value="govt">Government</option><option value="trust">Trust</option><option value="private">Private</option><option value="corporate">Corporate</option></select></label>
-              <label>Address<input value={providerForm.address} onChange={(e) => setProviderForm({ ...providerForm, address: e.target.value })} required /></label>
-              <label>Latitude<input type="number" step="any" value={providerForm.latitude} onChange={(e) => setProviderForm({ ...providerForm, latitude: e.target.value })} /></label>
-              <label>Longitude<input type="number" step="any" value={providerForm.longitude} onChange={(e) => setProviderForm({ ...providerForm, longitude: e.target.value })} /></label>
-              <label>Phone<input value={providerForm.phone} onChange={(e) => setProviderForm({ ...providerForm, phone: e.target.value })} /></label>
-              <label className="ap-span-2">Specialties<input value={providerForm.specialties} onChange={(e) => setProviderForm({ ...providerForm, specialties: e.target.value })} placeholder="General Medicine, Cardiology" /></label>
-              <label className="ap-span-2">Facilities<input value={providerForm.facilities} onChange={(e) => setProviderForm({ ...providerForm, facilities: e.target.value })} placeholder="ICU, Pharmacy, Laboratory" /></label>
-              <label className="ap-span-2">Room tiers<input value={providerForm.room_tiers} onChange={(e) => setProviderForm({ ...providerForm, room_tiers: e.target.value })} placeholder="General, Semi-Private, Private" /></label>
-              <label className="ap-span-2">Cashless schemes<input value={providerForm.cashless_schemes} onChange={(e) => setProviderForm({ ...providerForm, cashless_schemes: e.target.value })} placeholder="PM-JAY, Private Insurance" /></label>
-              <label>Provenance<select value={providerForm.source} onChange={(e) => setProviderForm({ ...providerForm, source: e.target.value })}><option value="synthetic_demo">Synthetic demo</option><option value="curated_public">Curated public</option><option value="provider_supplied">Provider supplied</option></select></label>
-              <label>Data status<select value={providerForm.data_status} onChange={(e) => setProviderForm({ ...providerForm, data_status: e.target.value })}><option value="synthetic">Synthetic</option><option value="unverified">Unverified</option><option value="verified">Verified</option></select></label>
-              <label><span>Emergency available</span><input type="checkbox" checked={providerForm.emergency_available} onChange={(e) => setProviderForm({ ...providerForm, emergency_available: e.target.checked })} /></label>
-              <label><span>ABDM flag (stored only)</span><input type="checkbox" checked={providerForm.abdm_enabled} onChange={(e) => setProviderForm({ ...providerForm, abdm_enabled: e.target.checked })} /></label>
-              <div className="ap-modal-actions ap-span-2"><button type="button" className="ap-button ap-button-secondary" onClick={() => setProviderModal(false)}>Cancel</button><button type="submit" className="ap-button ap-button-primary">{editingProviderId ? "Save changes" : "Create provider"}</button></div>
-            </form>
-          </section>
-        </div>
-      ) : null}
+          {/* ==================== 5. ADD / EDIT LAB ==================== */}
+          {activeTab === "add_lab" && (
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2>{editLabId ? `Edit Diagnostic Lab (${editLabId})` : "Add New Diagnostic Lab"}</h2>
+                  <p className="muted">
+                    Added labs appear immediately in Diagnostic Labs discovery. Note: in-memory catalog edits reset on backend restart.
+                  </p>
+                </div>
+                {editLabId && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={openNewLabForm}>
+                    Switch to Add New
+                  </button>
+                )}
+              </div>
 
-      {costModal ? (
-        <div className="ap-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCostModal(false); }}>
-          <section className="ap-modal" role="dialog" aria-modal="true" aria-label="Treatment cost form">
-            <div className="ap-modal-heading"><div><h2>Edit indicative cost</h2><p>This is not a guaranteed final bill.</p></div><button type="button" onClick={() => setCostModal(false)}>Close</button></div>
-            <form onSubmit={saveCost} className="ap-form">
-              <label>Treatment name<input value={costForm.treatment_name} onChange={(e) => setCostForm({ ...costForm, treatment_name: e.target.value })} required /></label>
-              <label>Specialty<input value={costForm.specialty} onChange={(e) => setCostForm({ ...costForm, specialty: e.target.value })} /></label>
-              <label>Hospital ID<input value={costForm.hospital_id} onChange={(e) => setCostForm({ ...costForm, hospital_id: e.target.value })} /></label>
-              <label>City tier<select value={costForm.city_tier} onChange={(e) => setCostForm({ ...costForm, city_tier: e.target.value })}><option value="tier_1">Tier 1</option><option value="tier_2">Tier 2</option><option value="tier_3">Tier 3</option></select></label>
-              <label>Minimum INR<input type="number" min="0" step="1" value={costForm.cost_min_inr} onChange={(e) => setCostForm({ ...costForm, cost_min_inr: e.target.value })} required /></label>
-              <label>Expected INR<input type="number" min="0" step="1" value={costForm.cost_expected_inr} onChange={(e) => setCostForm({ ...costForm, cost_expected_inr: e.target.value })} required /></label>
-              <label>Maximum INR<input type="number" min="0" step="1" value={costForm.cost_max_inr} onChange={(e) => setCostForm({ ...costForm, cost_max_inr: e.target.value })} required /></label>
-              <label>Confidence<select value={costForm.confidence_level} onChange={(e) => setCostForm({ ...costForm, confidence_level: e.target.value })}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
-              <label>Diagnostics add-on<input type="number" min="0" value={costForm.est_diagnostics_inr} onChange={(e) => setCostForm({ ...costForm, est_diagnostics_inr: e.target.value })} /></label>
-              <label>Medicines add-on<input type="number" min="0" value={costForm.est_medicines_inr} onChange={(e) => setCostForm({ ...costForm, est_medicines_inr: e.target.value })} /></label>
-              <label>Follow-up add-on<input type="number" min="0" value={costForm.est_followup_inr} onChange={(e) => setCostForm({ ...costForm, est_followup_inr: e.target.value })} /></label>
-              <label>Data source<input value={costForm.data_source} onChange={(e) => setCostForm({ ...costForm, data_source: e.target.value })} required /></label>
-              <div className="ap-modal-actions ap-span-2"><button type="button" className="ap-button ap-button-secondary" onClick={() => setCostModal(false)}>Cancel</button><button type="submit" className="ap-button ap-button-primary">Save indicative cost</button></div>
-            </form>
-          </section>
-        </div>
-      ) : null}
+              <form onSubmit={handleLabSubmit}>
+                <div className="form-grid-2">
+                  {!editLabId && (
+                    <label className="field" htmlFor="adm-lab-id">
+                      Lab ID
+                      <input
+                        id="adm-lab-id"
+                        value={labForm.lab_id}
+                        onChange={(e) => setLabForm((p) => ({ ...p, lab_id: e.target.value }))}
+                        required
+                      />
+                    </label>
+                  )}
+                  <label className="field" htmlFor="adm-lab-type">
+                    Lab Type
+                    <select
+                      id="adm-lab-type"
+                      value={labForm.lab_type}
+                      onChange={(e) => setLabForm((p) => ({ ...p, lab_type: e.target.value }))}
+                    >
+                      <option value="full_service">Full Service</option>
+                      <option value="pathology">Pathology</option>
+                      <option value="imaging">Imaging / Radiology</option>
+                    </select>
+                  </label>
+                  <label className="field span-all" htmlFor="adm-lab-name">
+                    Diagnostic Lab Name *
+                    <input
+                      id="adm-lab-name"
+                      value={labForm.name}
+                      onChange={(e) => setLabForm((p) => ({ ...p, name: e.target.value }))}
+                      placeholder="e.g. Metro Diagnostics Bhopal"
+                      required
+                    />
+                  </label>
+                  <label className="field span-all" htmlFor="adm-lab-addr">
+                    Address
+                    <input
+                      id="adm-lab-addr"
+                      value={labForm.address}
+                      onChange={(e) => setLabForm((p) => ({ ...p, address: e.target.value }))}
+                      placeholder="Street, Area, Bhopal, MP"
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-lab-lat">
+                    Latitude
+                    <input
+                      id="adm-lab-lat"
+                      type="number"
+                      step="any"
+                      value={labForm.latitude}
+                      onChange={(e) => setLabForm((p) => ({ ...p, latitude: e.target.value }))}
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-lab-lng">
+                    Longitude
+                    <input
+                      id="adm-lab-lng"
+                      type="number"
+                      step="any"
+                      value={labForm.longitude}
+                      onChange={(e) => setLabForm((p) => ({ ...p, longitude: e.target.value }))}
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-lab-phone">
+                    Phone
+                    <input
+                      id="adm-lab-phone"
+                      value={labForm.phone}
+                      onChange={(e) => setLabForm((p) => ({ ...p, phone: e.target.value }))}
+                      placeholder="+91-755-..."
+                    />
+                  </label>
+                  <label className="field" htmlFor="adm-lab-tat">
+                    Report Turnaround (hrs)
+                    <input
+                      id="adm-lab-tat"
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      value={labForm.report_turnaround_hrs}
+                      onChange={(e) => setLabForm((p) => ({ ...p, report_turnaround_hrs: e.target.value }))}
+                    />
+                  </label>
+                  <label className="field span-all" htmlFor="adm-lab-hours">
+                    Operating Hours
+                    <input
+                      id="adm-lab-hours"
+                      value={labForm.operating_hours}
+                      onChange={(e) => setLabForm((p) => ({ ...p, operating_hours: e.target.value }))}
+                      placeholder="7AM-9PM"
+                    />
+                  </label>
+                  <label className="check-row" htmlFor="adm-lab-home">
+                    <input
+                      id="adm-lab-home"
+                      type="checkbox"
+                      checked={labForm.home_collection}
+                      onChange={(e) => setLabForm((p) => ({ ...p, home_collection: e.target.checked }))}
+                    />
+                    <span>Home Sample Collection Available</span>
+                  </label>
+                  <label className="check-row" htmlFor="adm-lab-nabl">
+                    <input
+                      id="adm-lab-nabl"
+                      type="checkbox"
+                      checked={labForm.nabl_accredited}
+                      onChange={(e) => setLabForm((p) => ({ ...p, nabl_accredited: e.target.checked }))}
+                    />
+                    <span>NABL Accredited (Stored Flag)</span>
+                  </label>
+                </div>
+                <div className="actions">
+                  <button type="submit" className="btn btn-primary">
+                    {editLabId ? "Save Lab Changes" : "Register Diagnostic Lab"}
+                  </button>
+                  <button type="button" className="btn btn-secondary" onClick={() => setActiveTab("labs")}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {/* ==================== 6. DOCTORS ==================== */}
+          {activeTab === "doctors" && (
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2>Registered Doctors ({filteredDoctors.length} / {doctors.length})</h2>
+                  <p className="muted">All specialists across registered hospitals with indicative fees and schedules.</p>
+                </div>
+              </div>
+
+              <div className="adm-filter-bar">
+                <input
+                  type="search"
+                  placeholder="Search doctor name, ID, qualification, hospital, language…"
+                  value={docSearch}
+                  onChange={(e) => setDocSearch(e.target.value)}
+                />
+                <select value={docSpecFilter} onChange={(e) => setDocSpecFilter(e.target.value)} aria-label="Filter by specialty">
+                  <option value="all">All Specialties</option>
+                  {doctorSpecs.map((sp) => (
+                    <option key={sp} value={sp}>{sp}</option>
+                  ))}
+                </select>
+                <select value={docHospFilter} onChange={(e) => setDocHospFilter(e.target.value)} aria-label="Filter by hospital">
+                  <option value="all">All Hospitals</option>
+                  {hospitals.map((h) => (
+                    <option key={h.hospital_id} value={h.hospital_id}>{h.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="table-wrap">
+                <table className="adm-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Doctor</th>
+                      <th>Hospital</th>
+                      <th>Specialty</th>
+                      <th>Experience</th>
+                      <th>Consult Fee</th>
+                      <th>Languages</th>
+                      <th>Availability</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredDoctors.map((d) => (
+                      <tr key={d.doctor_id}>
+                        <td className="nowrap"><code>{d.doctor_id}</code></td>
+                        <td style={{ minWidth: 170 }}>
+                          <strong>{d.name}</strong>
+                          <div className="muted adm-cell-sub">{d.qualification || "—"}</div>
+                        </td>
+                        <td style={{ minWidth: 190 }}>
+                          <div>{d.hospital_name || d.hospital_id}</div>
+                          {d.hospital_category && (
+                            <span className="badge" style={{ marginTop: 3 }}>
+                              {humanizeLabel(d.hospital_category)}
+                            </span>
+                          )}
+                        </td>
+                        <td><span className="badge badge-soft">{d.specialty}</span></td>
+                        <td className="nowrap">
+                          {d.experience_years != null ? `${d.experience_years} yrs` : "—"}
+                        </td>
+                        <td className="nowrap">
+                          <strong>{d.consultation_fee_inr != null ? formatInr(d.consultation_fee_inr) : "—"}</strong>
+                        </td>
+                        <td className="adm-cell-sub">{(d.languages || []).join(", ") || "—"}</td>
+                        <td className="adm-cell-sub" style={{ minWidth: 150 }}>
+                          <div>{(d.availability_days || []).join(", ") || "—"}</div>
+                          <div className="muted">{d.timing_slot || ""}</div>
+                        </td>
+                        <td><span className="badge">{d.data_status || "unverified"}</span></td>
+                      </tr>
+                    ))}
+                    {filteredDoctors.length === 0 && (
+                      <tr>
+                        <td colSpan={9} className="muted" style={{ textAlign: "center", padding: 20 }}>
+                          No doctors match your filter.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* ==================== 7. REGISTERED USERS ==================== */}
+          {activeTab === "users" && (
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2>Registered Users ({filteredUsers.length} / {usersData.users?.length || 0})</h2>
+                  <p className="muted">
+                    Account metadata and activity counts from the user database. Private medical records, prescriptions, and OCR contents are never exposed here.
+                  </p>
+                </div>
+                <span className={`pill ${usersData.db_available ? "ok" : "err"}`}>
+                  {usersData.db_available ? "DB Connected" : "DB Offline"}
+                </span>
+              </div>
+
+              {usersData.message && !usersData.db_available && (
+                <div className="alert alert-warn" style={{ marginBottom: 12 }}>
+                  {usersData.message}
+                </div>
+              )}
+
+              <div className="adm-filter-bar">
+                <input
+                  type="search"
+                  placeholder="Search user name, email, user ID, provider…"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                />
+              </div>
+
+              <div className="table-wrap">
+                <table className="adm-table">
+                  <thead>
+                    <tr>
+                      <th>User</th>
+                      <th>Email</th>
+                      <th>Auth</th>
+                      <th>Lang</th>
+                      <th>Consent</th>
+                      <th>Joined</th>
+                      <th>Members</th>
+                      <th>Plans</th>
+                      <th>Reminders</th>
+                      <th>Records</th>
+                      <th>QR Shares</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredUsers.map((u) => (
+                      <tr key={u.user_id}>
+                        <td style={{ minWidth: 160 }}>
+                          <strong>{u.name || "Unnamed User"}</strong>
+                          <div className="muted adm-cell-sub">
+                            <code>{u.user_id.slice(0, 8)}…</code>
+                          </div>
+                        </td>
+                        <td>{u.email || "—"}</td>
+                        <td><span className="badge">{humanizeLabel(u.auth_provider)}</span></td>
+                        <td>{String(u.preferred_lang || "en").toUpperCase()}</td>
+                        <td>
+                          {u.privacy_consent_accepted ? (
+                            <span className="badge badge-ok">Granted</span>
+                          ) : (
+                            <span className="badge badge-warn">Pending</span>
+                          )}
+                        </td>
+                        <td className="nowrap adm-cell-sub">{formatDateTime(u.created_at)}</td>
+                        <td className="nowrap">{u.members_count}</td>
+                        <td className="nowrap">{u.plans_count}</td>
+                        <td className="nowrap">{u.reminders_count}</td>
+                        <td className="nowrap">{u.records_count}</td>
+                        <td className="nowrap">{u.shares_count}</td>
+                      </tr>
+                    ))}
+                    {filteredUsers.length === 0 && (
+                      <tr>
+                        <td colSpan={11} className="muted" style={{ textAlign: "center", padding: 20 }}>
+                          {usersData.db_available
+                            ? "No registered users found."
+                            : "Connect PostgreSQL (DATABASE_URL) to view registered users."}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* ==================== 8. CATALOG & COSTS ==================== */}
+          {activeTab === "catalog" && (
+            <div className="adm-stack">
+              <div className="chip-list">
+                {[
+                  { id: "costs", label: `Treatment Costs (${costs.length})` },
+                  { id: "rules", label: `Insurance Rules (${catalog.insurance_rules?.length || 0})` },
+                  { id: "medicines", label: `Medicines (${catalog.medicines?.length || 0}) & Stores (${catalog.jan_aushadhi_stores?.length || 0})` },
+                  { id: "emergency", label: `Emergency: Ambulances (${catalog.ambulances?.length || 0}) & Blood Banks (${catalog.blood_banks?.length || 0})` },
+                ].map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    className={`policy-pill ${catalogSubTab === sub.id ? "active" : ""}`}
+                    onClick={() => setCatalogSubTab(sub.id)}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+
+              {catalogSubTab === "costs" && (
+                <>
+                  <section className="card">
+                    <div className="card-header">
+                      <div>
+                        <h2>Update Indicative Treatment Cost ({costId})</h2>
+                        <p className="muted">Select any row below to load it into this form, then save to update the Cost Estimator.</p>
+                      </div>
+                    </div>
+                    <form onSubmit={handleCostSubmit}>
+                      <div className="form-grid-2">
+                        <label className="field" htmlFor="adm-cost-id">
+                          Cost Record ID
+                          <input id="adm-cost-id" value={costId} onChange={(e) => setCostId(e.target.value)} required />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-hosp">
+                          Hospital ID (Optional)
+                          <input id="adm-cost-hosp" value={costHospitalId} onChange={(e) => setCostHospitalId(e.target.value)} placeholder="e.g. HOSP_008" />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-tier">
+                          City Tier
+                          <select id="adm-cost-tier" value={costCityTier} onChange={(e) => setCostCityTier(e.target.value)}>
+                            <option value="tier_1">Tier 1</option>
+                            <option value="tier_2">Tier 2</option>
+                            <option value="tier_3">Tier 3</option>
+                          </select>
+                        </label>
+                        <label className="field" htmlFor="adm-cost-type">
+                          Treatment Type
+                          <select id="adm-cost-type" value={costType} onChange={(e) => setCostType(e.target.value)}>
+                            <option value="surgery">Surgery</option>
+                            <option value="consultation">Consultation</option>
+                            <option value="ipd">IPD</option>
+                            <option value="day_care">Day Care</option>
+                            <option value="diagnostic">Diagnostic</option>
+                          </select>
+                        </label>
+                        <label className="field span-all" htmlFor="adm-cost-name">
+                          Treatment Name
+                          <input id="adm-cost-name" value={costTreatment} onChange={(e) => setCostTreatment(e.target.value)} required />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-spec">
+                          Specialty
+                          <input id="adm-cost-spec" value={costSpecialty} onChange={(e) => setCostSpecialty(e.target.value)} required />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-cat">
+                          Hospital Category
+                          <select id="adm-cost-cat" value={costCategory} onChange={(e) => setCostCategory(e.target.value)}>
+                            <option value="govt">Govt</option>
+                            <option value="trust">Trust</option>
+                            <option value="private">Private</option>
+                            <option value="corporate">Corporate</option>
+                          </select>
+                        </label>
+                        <label className="field" htmlFor="adm-cost-room">
+                          Room Category
+                          <select id="adm-cost-room" value={costRoom} onChange={(e) => setCostRoom(e.target.value)}>
+                            <option value="opd">OPD</option>
+                            <option value="general_ward">General Ward</option>
+                            <option value="semi_private">Semi-Private</option>
+                            <option value="private">Private</option>
+                          </select>
+                        </label>
+                        <label className="field" htmlFor="adm-cost-min">
+                          Min Cost (INR)
+                          <input id="adm-cost-min" type="number" min="0" value={costMin} onChange={(e) => setCostMin(e.target.value)} required />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-exp">
+                          Expected Cost (INR)
+                          <input id="adm-cost-exp" type="number" min="0" value={costExpected} onChange={(e) => setCostExpected(e.target.value)} required />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-max">
+                          Max Cost (INR)
+                          <input id="adm-cost-max" type="number" min="0" value={costMax} onChange={(e) => setCostMax(e.target.value)} required />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-diag">
+                          Est. Diagnostics (INR)
+                          <input id="adm-cost-diag" type="number" min="0" value={costDiag} onChange={(e) => setCostDiag(e.target.value)} placeholder="Optional" />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-meds">
+                          Est. Medicines (INR)
+                          <input id="adm-cost-meds" type="number" min="0" value={costMeds} onChange={(e) => setCostMeds(e.target.value)} placeholder="Optional" />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-fup">
+                          Est. Follow-up (INR)
+                          <input id="adm-cost-fup" type="number" min="0" value={costFollowup} onChange={(e) => setCostFollowup(e.target.value)} placeholder="Optional" />
+                        </label>
+                        <label className="field" htmlFor="adm-cost-conf">
+                          Confidence
+                          <select id="adm-cost-conf" value={costConfidence} onChange={(e) => setCostConfidence(e.target.value)}>
+                            <option value="low">Low</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                          </select>
+                        </label>
+                        <label className="field" htmlFor="adm-cost-src">
+                          Data Source Label
+                          <input id="adm-cost-src" value={costDataSource} onChange={(e) => setCostDataSource(e.target.value)} required />
+                        </label>
+                      </div>
+                      <div className="actions">
+                        <button type="submit" className="btn btn-primary btn-sm">Update Indicative Cost</button>
+                      </div>
+                    </form>
+                  </section>
+
+                  <section className="card">
+                    <div className="adm-filter-bar">
+                      <input
+                        type="search"
+                        placeholder="Search cost ID, treatment, specialty, hospital ID…"
+                        value={costSearch}
+                        onChange={(e) => setCostSearch(e.target.value)}
+                      />
+                    </div>
+                    <div className="table-wrap">
+                      <table className="adm-table">
+                        <thead>
+                          <tr>
+                            <th>ID</th>
+                            <th>Treatment</th>
+                            <th>Specialty / Type</th>
+                            <th>Hospital / Cat</th>
+                            <th>Room</th>
+                            <th>Min – Exp – Max</th>
+                            <th>Conf.</th>
+                            <th>Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredCosts.map((c) => (
+                            <tr key={c.cost_id}>
+                              <td><code>{c.cost_id}</code></td>
+                              <td><strong>{c.treatment_name}</strong></td>
+                              <td className="adm-cell-sub">{c.specialty || "—"} / {humanizeLabel(c.treatment_type || "")}</td>
+                              <td className="adm-cell-sub">{c.hospital_id || "Benchmark"} · {humanizeLabel(c.hospital_category || "")}</td>
+                              <td className="adm-cell-sub">{humanizeLabel(c.room_category || "")}</td>
+                              <td className="nowrap adm-cell-sub">
+                                {formatInr(c.cost_min_inr)} – <strong>{formatInr(c.cost_expected_inr)}</strong> – {formatInr(c.cost_max_inr)}
+                              </td>
+                              <td><span className="badge">{humanizeLabel(c.confidence_level)}</span></td>
+                              <td>
+                                <button type="button" className="btn btn-secondary btn-sm" onClick={() => selectCostForEdit(c)}>
+                                  Edit
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {catalogSubTab === "rules" && (
+                <section className="card">
+                  <h3 className="adm-subhead">Insurance &amp; Scheme Coverage Rules ({catalog.insurance_rules.length})</h3>
+                  <div className="table-wrap">
+                    <table className="adm-table">
+                      <thead>
+                        <tr>
+                          <th>Plan ID</th>
+                          <th>Plan Name</th>
+                          <th>Type</th>
+                          <th>Annual Cap</th>
+                          <th>Co-pay</th>
+                          <th>OPD / IPD</th>
+                          <th>Room Limit</th>
+                          <th>Notes</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {catalog.insurance_rules.map((r) => (
+                          <tr key={r.plan_id}>
+                            <td><code>{r.plan_id}</code></td>
+                            <td><strong>{r.plan_name}</strong></td>
+                            <td><span className="badge">{humanizeLabel(r.provider_type)}</span></td>
+                            <td className="nowrap">{r.annual_limit_inr != null ? formatInr(r.annual_limit_inr) : "—"}</td>
+                            <td className="nowrap">{r.copay_percent != null ? `${r.copay_percent}%` : "—"}</td>
+                            <td className="adm-cell-sub">
+                              OPD: {r.covers_opd ? "Yes" : "No"} · IPD: {r.covers_hospitalization ? "Yes" : "No"}
+                            </td>
+                            <td className="adm-cell-sub">{r.room_rent_limit || "—"}</td>
+                            <td className="adm-cell-sub" style={{ minWidth: 200 }}>{r.notes || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+
+              {catalogSubTab === "medicines" && (
+                <>
+                  <section className="card">
+                    <h3 className="adm-subhead">Jan Aushadhi Medicines ({catalog.medicines.length})</h3>
+                    <div className="table-wrap">
+                      <table className="adm-table">
+                        <thead>
+                          <tr>
+                            <th>Code</th>
+                            <th>Generic Salt</th>
+                            <th>Common Brands</th>
+                            <th>Form / Pack</th>
+                            <th>Jan Aushadhi MRP</th>
+                            <th>Avg Retail Brand</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {catalog.medicines.map((m) => (
+                            <tr key={m.med_id}>
+                              <td><code>{m.jan_aushadhi_code || m.med_id}</code></td>
+                              <td><strong>{m.generic_salt}</strong></td>
+                              <td className="adm-cell-sub">{(m.common_brands || []).join(", ") || "—"}</td>
+                              <td className="adm-cell-sub">{m.dosage_form || "—"} · {m.pack_size || "—"}</td>
+                              <td>{m.jan_aushadhi_price_inr != null ? formatInr(m.jan_aushadhi_price_inr) : "—"}</td>
+                              <td>{m.avg_retail_brand_price_inr != null ? formatInr(m.avg_retail_brand_price_inr) : "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+
+                  <section className="card">
+                    <h3 className="adm-subhead">Jan Aushadhi Kendra Stores ({catalog.jan_aushadhi_stores.length})</h3>
+                    <div className="table-wrap">
+                      <table className="adm-table">
+                        <thead>
+                          <tr>
+                            <th>Store ID</th>
+                            <th>Kendra Name</th>
+                            <th>Address</th>
+                            <th>Phone</th>
+                            <th>Hours</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {catalog.jan_aushadhi_stores.map((s) => (
+                            <tr key={s.store_id}>
+                              <td><code>{s.store_id}</code></td>
+                              <td><strong>{s.kendra_name}</strong></td>
+                              <td className="adm-cell-sub">{s.address || "—"}</td>
+                              <td className="nowrap">{s.phone || "—"}</td>
+                              <td className="adm-cell-sub">{s.operating_hours || "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {catalogSubTab === "emergency" && (
+                <>
+                  <section className="card">
+                    <h3 className="adm-subhead">Ambulance Directory ({catalog.ambulances.length})</h3>
+                    <div className="table-wrap">
+                      <table className="adm-table">
+                        <thead>
+                          <tr>
+                            <th>ID</th>
+                            <th>Service Name</th>
+                            <th>Vehicle</th>
+                            <th>Area</th>
+                            <th>Phone</th>
+                            <th>24×7</th>
+                            <th>Est. / km</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {catalog.ambulances.map((a) => (
+                            <tr key={a.ambulance_id}>
+                              <td><code>{a.ambulance_id}</code></td>
+                              <td><strong>{a.service_name}</strong></td>
+                              <td className="adm-cell-sub">{a.vehicle_type || "—"}</td>
+                              <td className="adm-cell-sub">{a.service_area || "—"}</td>
+                              <td className="nowrap">{a.phone || "—"}</td>
+                              <td>{a.available_24x7 ? <span className="badge badge-ok">24×7</span> : "—"}</td>
+                              <td className="nowrap">{a.est_charge_per_km_inr != null ? formatInr(a.est_charge_per_km_inr) : "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+
+                  <section className="card">
+                    <h3 className="adm-subhead">Blood Banks ({catalog.blood_banks.length})</h3>
+                    <div className="table-wrap">
+                      <table className="adm-table">
+                        <thead>
+                          <tr>
+                            <th>ID</th>
+                            <th>Name &amp; Address</th>
+                            <th>Phone</th>
+                            <th>Type</th>
+                            <th>Stored Units Snapshot (Non-live)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {catalog.blood_banks.map((b) => (
+                            <tr key={b.blood_bank_id}>
+                              <td><code>{b.blood_bank_id}</code></td>
+                              <td>
+                                <strong>{b.name}</strong>
+                                <div className="muted adm-cell-sub">{b.address || "—"}</div>
+                              </td>
+                              <td className="nowrap">{b.phone || "—"}</td>
+                              <td>{b.is_govt ? <span className="badge badge-solid">Govt</span> : <span className="badge">Private</span>}</td>
+                              <td className="adm-cell-sub">
+                                <div className="chip-list">
+                                  {Object.entries(b.stock_by_blood_group || {}).map(([bg, units]) => (
+                                    <span className="badge" key={bg}>
+                                      {bg}: {units ?? "—"}
+                                    </span>
+                                  ))}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                </>
+              )}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

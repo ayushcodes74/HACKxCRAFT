@@ -1,6 +1,6 @@
 # Arogya Backend — Module 1: Facility Discovery APIs
 
-Read-only FastAPI service for discovering hospitals, doctors, diagnostic labs, and lab test prices.
+FastAPI service for discovering hospitals, doctors, diagnostic labs, and lab test prices, with an authenticated admin portal for managing the facility catalog.
 
 ## Scope
 
@@ -11,7 +11,16 @@ Implemented in this module:
 - `POST /api/hospitals/compare`
 - `GET /api/labs/nearby`
 
-Not included in this module (intentionally out of scope): frontend/UI, database tables/migrations, cost estimation, OCR, authentication, user plans, emergency services, chatbot, admin CRUD.
+The admin API provides hospital and lab CRUD, lab test-price creation, doctor and registered-user listings, and read-only catalog/analytics views. User listings include account metadata and activity counts only; private medical-record contents are not exposed. PostgreSQL user listings require `DATABASE_URL`. Admin sign-in can use the configured password credentials or the existing verified Firebase/Google allowlist.
+
+Configure `ADMIN_LOGIN_ID`, `ADMIN_PASSWORD_HASH`, and `ADMIN_SESSION_SECRET` in the private `backend/.env`. Generate a password hash and session signing secret from this directory:
+
+```powershell
+python -c "import getpass; from app.services.auth import hash_admin_password; print(hash_admin_password(getpass.getpass('New admin password: ')))"
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Set the generated outputs as `ADMIN_PASSWORD_HASH` and `ADMIN_SESSION_SECRET`, then restart the API. No default admin credentials are shipped.
 
 ## Data Status Notice
 

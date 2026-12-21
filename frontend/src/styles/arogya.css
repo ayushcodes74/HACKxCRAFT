@@ -3185,4 +3185,239 @@ button.btn-google:hover:not(:disabled) {
     max-height: none;
   }
 }
+
+/* --- Upgraded Tabbed Admin Portal --- */
+.adm-shell {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 20px 16px 40px;
+}
+
+.adm-login-card {
+  max-width: 480px;
+  margin: 28px auto;
+  text-align: left;
+}
+
+.adm-pw-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.adm-pw-row input {
+  flex: 1 1 auto;
+}
+
+.adm-nav-wrap {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.adm-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.adm-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding: 7px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.adm-tab:hover {
+  background: var(--surface-alt);
+  color: var(--primary);
+}
+
+.adm-tab.active {
+  background: var(--primary);
+  color: #f9f8f1;
+}
+
+.adm-tab-count {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(4, 59, 39, 0.1);
+  color: var(--primary);
+}
+
+.adm-tab.active .adm-tab-count {
+  background: var(--lime);
+  color: var(--primary);
+}
+
+.adm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.adm-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.adm-kpi-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+
+.adm-kpi-card:hover:not(.static) {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.adm-kpi-card.static {
+  cursor: default;
+}
+
+.adm-kpi-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--subtle);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.adm-kpi-val {
+  font-size: 1.55rem;
+  font-weight: 800;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.adm-subhead {
+  margin: 0 0 10px;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.adm-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.adm-filter-bar input[type="search"] {
+  flex: 1 1 260px;
+  min-width: 220px;
+}
+
+.adm-filter-bar select {
+  flex: 0 1 210px;
+}
+
+.adm-btn-group {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.adm-inline-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.adm-table td {
+  vertical-align: top;
+  font-size: 0.82rem;
+}
+
+.adm-cell-sub {
+  font-size: 0.75rem;
+  line-height: 1.38;
+}
+
+.adm-flag-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+.adm-nested-cell {
+  background: var(--surface-alt);
+  padding: 12px 14px !important;
+}
+
+.adm-subtable {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.adm-subtable th,
+.adm-subtable td {
+  font-size: 0.77rem;
+  padding: 7px 9px;
+}
+
+.adm-inline-form {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adm-inline-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  .adm-nav-wrap {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .adm-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 }

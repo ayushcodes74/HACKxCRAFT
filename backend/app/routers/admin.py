@@ -23,9 +23,10 @@ from app.schemas.admin import (
 )
 from app.schemas.common import ApiResponse, ErrorResponse
 from app.schemas.cost import TreatmentCostRecord
-from app.schemas.facility import Hospital
+from app.schemas.facility import DiagnosticLab, Hospital
 from app.services import admin_service
 from app.services.auth import VerifiedGoogleIdentity, require_admin_identity
+from app.services.metadata import build_response_meta
 
 router = APIRouter(prefix="/api/admin", tags=["Admin"])
 
@@ -34,6 +35,69 @@ _ADMIN_RESPONSES = {
     403: {"model": ErrorResponse, "description": "Authenticated user is not in admin allowlist."},
     503: {"model": ErrorResponse, "description": "Firebase/Google auth or admin allowlist not configured."},
 }
+
+
+@router.get(
+    "/hospitals",
+    response_model=ApiResponse[list[Hospital]],
+    response_model_exclude_unset=True,
+    responses={**_ADMIN_RESPONSES},
+    summary="List hospital catalog records for admin management",
+)
+def list_hospitals(
+    _admin: VerifiedGoogleIdentity = Depends(require_admin_identity),
+    facility_repo: FacilityRepository = Depends(get_facility_repository),
+) -> JSONResponse:
+    records = facility_repo.list_hospitals()
+    return envelope_json_response(
+        ApiResponse(
+            data=records,
+            meta=build_response_meta(records),
+            error=None,
+        )
+    )
+
+
+@router.get(
+    "/labs",
+    response_model=ApiResponse[list[DiagnosticLab]],
+    response_model_exclude_unset=True,
+    responses={**_ADMIN_RESPONSES},
+    summary="List diagnostic laboratory catalog records for admin management",
+)
+def list_labs(
+    _admin: VerifiedGoogleIdentity = Depends(require_admin_identity),
+    facility_repo: FacilityRepository = Depends(get_facility_repository),
+) -> JSONResponse:
+    records = facility_repo.list_labs()
+    return envelope_json_response(
+        ApiResponse(
+            data=records,
+            meta=build_response_meta(records),
+            error=None,
+        )
+    )
+
+
+@router.get(
+    "/costs",
+    response_model=ApiResponse[list[TreatmentCostRecord]],
+    response_model_exclude_unset=True,
+    responses={**_ADMIN_RESPONSES},
+    summary="List treatment cost records for admin management",
+)
+def list_cost_records(
+    _admin: VerifiedGoogleIdentity = Depends(require_admin_identity),
+    cost_repo: CostCoverageRepository = Depends(get_cost_coverage_repository),
+) -> JSONResponse:
+    records = cost_repo.list_cost_records()
+    return envelope_json_response(
+        ApiResponse(
+            data=records,
+            meta=build_response_meta(records),
+            error=None,
+        )
+    )
 
 
 @router.post(

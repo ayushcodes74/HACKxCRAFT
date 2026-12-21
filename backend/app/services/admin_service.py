@@ -176,12 +176,25 @@ def get_aggregate_analytics(
     """Return strictly aggregate catalog counts; NO personal or user data."""
     hospitals = facility_repo.list_hospitals()
     emergency_hospitals = sum(1 for h in hospitals if h.emergency_available is True)
+    hospital_categories = {
+        category: sum(1 for h in hospitals if h.category == category)
+        for category in ("govt", "trust", "private", "corporate")
+    }
+    labs = facility_repo.list_labs()
+    lab_types = {}
+    for lab in labs:
+        lab_types[lab.lab_type] = lab_types.get(lab.lab_type, 0) + 1
+    cost_records = cost_repo.list_cost_records()
+    city_tiers = {}
+    for cost in cost_records:
+        tier = cost.city_tier or "unspecified"
+        city_tiers[tier] = city_tiers.get(tier, 0) + 1
     counts = {
         "total_hospitals": len(hospitals),
         "total_emergency_hospitals": emergency_hospitals,
         "total_doctors": facility_repo.count_doctors(),
-        "total_labs": len(facility_repo.list_labs()),
-        "total_cost_records": len(cost_repo.list_cost_records()),
+        "total_labs": len(labs),
+        "total_cost_records": len(cost_records),
         "total_insurance_rules": len(cost_repo.list_insurance_rules()),
         "total_medicines": len(med_repo.list_medicines()),
         "total_jan_aushadhi_stores": len(med_repo.list_jan_aushadhi_stores()),
@@ -200,6 +213,11 @@ def get_aggregate_analytics(
         )
     data = AdminAnalyticsData(
         catalog_counts=counts,
+        distributions={
+            "hospital_category": hospital_categories,
+            "lab_type": lab_types,
+            "cost_city_tier": city_tiers,
+        },
         usage_events_status="unavailable",
         notes=notes,
     )

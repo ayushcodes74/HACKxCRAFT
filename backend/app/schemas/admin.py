@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -190,6 +190,7 @@ class AdminCostUpdateRequest(BaseModel):
 class AdminAnalyticsData(BaseModel):
     """Aggregate-only catalog counts; contains NO personal or patient data."""
 
-    catalog_counts: dict[str, int]
+    catalog_counts: dict[str, Any]
+    distributions: dict[str, dict[str, int]] = Field(default_factory=dict)
     usage_events_status: Literal["unavailable"] = "unavailable"
     notes: list[str] = Field(default_factory=list)

@@ -83,6 +83,18 @@ class Settings:
             email.lower() for email in _parse_origins(os.getenv("ADMIN_EMAILS"))
         )
     )
+    admin_login_id: str | None = field(
+        default_factory=lambda: (os.getenv("ADMIN_LOGIN_ID") or "").strip() or None
+    )
+    admin_password_hash: str | None = field(
+        default_factory=lambda: (os.getenv("ADMIN_PASSWORD_HASH") or "").strip() or None
+    )
+    admin_password: str | None = field(
+        default_factory=lambda: (os.getenv("ADMIN_PASSWORD") or "").strip() or None
+    )
+    admin_session_secret: str | None = field(
+        default_factory=lambda: (os.getenv("ADMIN_SESSION_SECRET") or "").strip() or None
+    )
     # AI/ML providers (Groq -> OpenRouter text; Gemini -> OpenRouter opt-in vision)
     groq_api_key: str | None = field(
         default_factory=lambda: (os.getenv("GROQ_API_KEY") or "").strip() or None

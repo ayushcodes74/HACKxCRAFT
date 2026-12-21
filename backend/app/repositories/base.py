@@ -68,3 +68,24 @@ class FacilityRepository(ABC):
             len(self.list_doctors_for_hospital(h.hospital_id))
             for h in self.list_hospitals()
         )
+
+    def list_all_doctors(self) -> list[Doctor]:
+        """Return all doctors across all hospitals."""
+        docs: list[Doctor] = []
+        for h in self.list_hospitals():
+            docs.extend(self.list_doctors_for_hospital(h.hospital_id))
+        return docs
+
+    def create_lab(self, lab: DiagnosticLab) -> DiagnosticLab | None:
+        """Insert a new diagnostic lab; return None if lab_id already exists."""
+        raise NotImplementedError("This FacilityRepository adapter is read-only.")
+
+    def update_lab(
+        self, lab_id: str, lab: DiagnosticLab
+    ) -> DiagnosticLab | None:
+        """Replace an existing diagnostic lab; return None if lab_id is missing."""
+        raise NotImplementedError("This FacilityRepository adapter is read-only.")
+
+    def add_lab_test_price(self, test: LabTestPrice) -> LabTestPrice | None:
+        """Insert a new test price record; return None if test_id already exists."""
+        raise NotImplementedError("This FacilityRepository adapter is read-only.")

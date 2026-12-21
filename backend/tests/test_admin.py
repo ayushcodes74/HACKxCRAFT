@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -11,6 +13,7 @@ from app.repositories.cost_coverage_demo_repository import DemoCostCoverageRepos
 from app.repositories.cost_coverage_provider import get_cost_coverage_repository
 from app.repositories.demo_repository import DemoFacilityRepository
 from app.repositories.provider import get_facility_repository
+from app.repositories.user_data_postgres_repository import PostgresUserDataRepository
 from app.services.auth import (
     FirebaseTokenVerifier,
     TokenVerifier,
@@ -76,11 +79,118 @@ def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def test_admin_user_listing_uses_record_shares_user_id_column() -> None:
+    connection = MagicMock()
+    existing_tables = MagicMock()
+    existing_tables.fetchall.return_value = [("record_shares",)]
+    user_rows = MagicMock()
+    user_rows.mappings.return_value.all.return_value = []
+    connection.execute.side_effect = [existing_tables, user_rows]
+
+    engine = MagicMock()
+    engine.connect.return_value.__enter__.return_value = connection
+
+    assert PostgresUserDataRepository(engine).list_users_for_admin() == []
+    query = str(connection.execute.call_args_list[1].args[0])
+    assert "WHERE rs.user_id = u.user_id" in query
+
+
 def test_admin_missing_allowlist_returns_503() -> None:
     local_client, _, _ = _make_admin_client(admin_google_subs=(), admin_emails=())
     resp = local_client.get("/api/admin/analytics", headers=_auth("admin-sub-token"))
     assert resp.status_code == 503
     assert resp.json()["error"]["code"] == "admin_auth_not_configured"
+
+
+def test_admin_password_login_and_facility_management() -> None:
+    from app.services.rate_limiter import reset_rate_limiter
+
+    reset_rate_limiter()
+    facility_repo = DemoFacilityRepository()
+    settings = Settings(
+        app_env="test",
+        repository_backend="demo",
+        admin_login_id="portal-admin",
+        admin_password_hash=None,
+        admin_password="Test-only-Admin-Password",
+        admin_session_secret="test-only-session-signing-secret",
+    )
+    app = create_app(settings=settings)
+    app.dependency_overrides[get_facility_repository] = lambda: facility_repo
+    client = TestClient(app)
+
+    rejected = client.post(
+        "/api/admin/login",
+        json={"login_id": "portal-admin", "password": "incorrect"},
+    )
+    assert rejected.status_code == 401
+
+    login = client.post(
+        "/api/admin/login",
+        json={"login_id": "portal-admin", "password": "Test-only-Admin-Password"},
+    )
+    assert login.status_code == 200
+    token = login.json()["data"]["token"]
+    headers = _auth(token)
+    session = client.get("/api/admin/session", headers=headers)
+    assert session.status_code == 200
+    assert session.json()["data"]["auth_provider"] == "admin_password"
+
+    hospital = client.post(
+        "/api/admin/hospitals",
+        headers=headers,
+        json={
+            "hospital_id": "hosp_password_admin_001",
+            "name": "Portal Test Hospital",
+            "category": "private",
+        },
+    )
+    assert hospital.status_code == 201
+    assert any(
+        item["hospital_id"] == "hosp_password_admin_001"
+        for item in client.get("/api/admin/hospitals", headers=headers).json()["data"]
+    )
+
+    lab = client.post(
+        "/api/admin/labs",
+        headers=headers,
+        json={
+            "lab_id": "lab_password_admin_001",
+            "name": "Portal Test Lab",
+            "lab_type": "full_service",
+        },
+    )
+    assert lab.status_code == 201
+    test_price = client.post(
+        "/api/admin/labs/lab_password_admin_001/tests",
+        headers=headers,
+        json={
+            "test_id": "test_password_admin_001",
+            "test_name": "CBC",
+            "category": "blood_panel",
+            "lab_price_inr": 250,
+        },
+    )
+    assert test_price.status_code == 201
+    listed_labs = client.get("/api/admin/labs", headers=headers).json()["data"]
+    portal_lab = next(item for item in listed_labs if item["lab_id"] == "lab_password_admin_001")
+    assert portal_lab["test_count"] == 1
+
+    doctors = client.get("/api/admin/doctors", headers=headers)
+    users = client.get("/api/admin/users", headers=headers)
+    assert doctors.status_code == 200
+    assert users.status_code == 200
+
+    for _ in range(13):
+        assert client.post(
+            "/api/admin/login",
+            json={"login_id": "portal-admin", "password": "incorrect"},
+        ).status_code == 401
+    limited = client.post(
+        "/api/admin/login",
+        json={"login_id": "portal-admin", "password": "incorrect"},
+    )
+    assert limited.status_code == 429
 
 
 def test_admin_forbidden_for_non_allowlisted_user() -> None:

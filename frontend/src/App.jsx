@@ -1127,6 +1127,11 @@ export default function App() {
     return (
       <div className="arogya-app">
         <AdminPage
+          auth={store.auth}
+          isRealAuth={isRealAuth}
+          onFirebaseAuthSuccess={handleFirebaseAuthSuccess}
+          onSignOut={handleSignOut}
+          onBackToLanding={openLanding}
           onBack={() => {
             window.location.hash = "#app";
             setView("app");

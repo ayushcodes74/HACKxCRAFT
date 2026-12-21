@@ -25,6 +25,7 @@ function shouldAttachAuthToken(path, requireAuth) {
   if (requireAuth) return true;
   if (typeof path !== "string") return false;
   if (path.startsWith("/api/shares/public/")) return false;
+  if (path === "/api/admin/login") return false;
   return PROTECTED_PREFIXES.some((prefix) => path.startsWith(prefix));
 }
 

@@ -946,3 +946,88 @@ class PostgresUserDataRepository(UserDataRepository):
                 {"rid": rid, "uid": uid},
             )
             return res.rowcount > 0
+
+    def list_users_for_admin(self) -> list[dict[str, Any]]:
+        """Return safe account metadata + per-user activity counts (no medical content)."""
+        with self._engine.connect() as conn:
+            existing_tables = {
+                str(r[0])
+                for r in conn.execute(
+                    text(
+                        """
+                        SELECT table_name
+                        FROM information_schema.tables
+                        WHERE table_schema = 'public'
+                          AND table_name IN ('health_records', 'record_shares')
+                        """
+                    )
+                ).fetchall()
+            }
+            records_expr = (
+                """
+                (SELECT COUNT(*)
+                 FROM health_records hr
+                 JOIN family_members fm_r ON fm_r.member_id = hr.member_id
+                 WHERE fm_r.user_id = u.user_id)
+                """
+                if "health_records" in existing_tables
+                else "0"
+            )
+            shares_expr = (
+                """
+                (SELECT COUNT(*)
+                 FROM record_shares rs
+                 WHERE rs.user_id = u.user_id)
+                """
+                if "record_shares" in existing_tables
+                else "0"
+            )
+            rows = conn.execute(
+                text(
+                    f"""
+                    SELECT
+                        u.user_id,
+                        u.google_sub,
+                        u.name,
+                        u.email,
+                        u.preferred_lang,
+                        u.privacy_consent_accepted,
+                        u.consent_timestamp,
+                        u.created_at,
+                        (SELECT COUNT(*) FROM family_members fm WHERE fm.user_id = u.user_id) AS members_count,
+                        (SELECT COUNT(*) FROM healthcare_plans hp
+                         JOIN family_members fm_p ON fm_p.member_id = hp.member_id
+                         WHERE fm_p.user_id = u.user_id) AS plans_count,
+                        (SELECT COUNT(*) FROM reminders rm
+                         JOIN family_members fm_m ON fm_m.member_id = rm.member_id
+                         WHERE fm_m.user_id = u.user_id) AS reminders_count,
+                        {records_expr} AS records_count,
+                        {shares_expr} AS shares_count
+                    FROM users u
+                    ORDER BY u.created_at DESC NULLS LAST
+                    """
+                )
+            ).mappings().all()
+
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                sub = str(row.get("google_sub") or "")
+                provider = "firebase" if sub.startswith("firebase:") else "google"
+                result.append(
+                    {
+                        "user_id": str(row["user_id"]),
+                        "name": row.get("name"),
+                        "email": row.get("email"),
+                        "auth_provider": provider,
+                        "preferred_lang": str(row.get("preferred_lang") or "en").strip().lower(),
+                        "privacy_consent_accepted": bool(row.get("privacy_consent_accepted", False)),
+                        "consent_timestamp": row.get("consent_timestamp"),
+                        "created_at": row.get("created_at"),
+                        "members_count": int(row.get("members_count") or 0),
+                        "plans_count": int(row.get("plans_count") or 0),
+                        "reminders_count": int(row.get("reminders_count") or 0),
+                        "records_count": int(row.get("records_count") or 0),
+                        "shares_count": int(row.get("shares_count") or 0),
+                    }
+                )
+            return result

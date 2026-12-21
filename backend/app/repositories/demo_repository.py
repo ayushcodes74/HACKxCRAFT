@@ -96,3 +96,42 @@ class DemoFacilityRepository(FacilityRepository):
     def count_doctors(self) -> int:
         with self._lock:
             return sum(len(docs) for docs in self._doctors_by_hospital.values())
+
+    def list_all_doctors(self) -> list[Doctor]:
+        with self._lock:
+            return [
+                d.model_copy(deep=True)
+                for docs in self._doctors_by_hospital.values()
+                for d in docs
+            ]
+
+    def create_lab(self, lab: DiagnosticLab) -> DiagnosticLab | None:
+        with self._lock:
+            if any(existing.lab_id == lab.lab_id for existing in self._labs):
+                return None
+            copy = lab.model_copy(deep=True)
+            self._labs.append(copy)
+            self._test_prices_by_lab.setdefault(copy.lab_id, [])
+            return copy.model_copy(deep=True)
+
+    def update_lab(
+        self, lab_id: str, lab: DiagnosticLab
+    ) -> DiagnosticLab | None:
+        with self._lock:
+            if not any(existing.lab_id == lab_id for existing in self._labs):
+                return None
+            copy = lab.model_copy(deep=True)
+            self._labs = [
+                copy if existing.lab_id == lab_id else existing
+                for existing in self._labs
+            ]
+            return copy.model_copy(deep=True)
+
+    def add_lab_test_price(self, test: LabTestPrice) -> LabTestPrice | None:
+        with self._lock:
+            if any(existing.test_id == test.test_id for existing in self._test_prices):
+                return None
+            copy = test.model_copy(deep=True)
+            self._test_prices.append(copy)
+            self._test_prices_by_lab.setdefault(copy.lab_id, []).append(copy)
+            return copy.model_copy(deep=True)

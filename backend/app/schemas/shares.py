@@ -33,6 +33,7 @@ class SharedReportInput(BaseModel):
     summary: str | None = Field(default=None, max_length=1500)
     source: str | None = Field(default=None, max_length=120)
     raw_text: str | None = Field(default=None, max_length=6000)
+    vault_record_id: str | None = Field(default=None, max_length=100)
 
     @field_validator("id")
     @classmethod
@@ -40,6 +41,18 @@ class SharedReportInput(BaseModel):
         cleaned = value.strip()
         if not cleaned or not _SAFE_REPORT_ID_RE.fullmatch(cleaned):
             raise ValueError("Invalid report identifier format.")
+        return cleaned
+
+    @field_validator("vault_record_id")
+    @classmethod
+    def check_vault_record_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not _SAFE_REPORT_ID_RE.fullmatch(cleaned):
+            raise ValueError("Invalid vault record identifier format.")
         return cleaned
 
     @field_validator("title", "type")
@@ -69,6 +82,12 @@ class SharedReportView(BaseModel):
     summary: str | None = None
     source: str | None = None
     raw_text: str | None = None
+    has_file: bool = False
+    original_filename: str | None = None
+    mime_type: str | None = None
+    file_size_bytes: int | None = None
+    file_sha256: str | None = None
+    file_url: str | None = None
 
 
 class ShareBasicProfile(BaseModel):
@@ -118,6 +137,7 @@ class ShareSummary(BaseModel):
     patient_display_name: str
     include_basic_profile: bool = False
     record_count: int
+    file_count: int = 0
     record_titles: list[str] = Field(default_factory=list)
     status: ShareStatus
     expires_at: datetime

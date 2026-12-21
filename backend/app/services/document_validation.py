@@ -119,7 +119,7 @@ def _verify_document_structure(data: bytes, fmt: str) -> None:
 
     if fmt == "pdf":
         try:
-            import fitz  # type: ignore[import-untyped]
+            import pymupdf as fitz  # type: ignore[import-untyped]
         except ImportError:
             return
         try:

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 
+from app.repositories.records_base import HealthRecordRepository
+from app.repositories.records_provider import get_health_record_repository
 from app.repositories.shares_base import ShareRepository
 from app.repositories.shares_provider import get_share_repository
 from app.repositories.user_data_base import UserDataRepository
@@ -23,7 +25,11 @@ from app.schemas.shares import (
 )
 from app.services import share_service
 from app.services.auth import get_current_user
-from app.services.rate_limiter import rate_limit_share_create, rate_limit_share_public
+from app.services.rate_limiter import (
+    rate_limit_share_create,
+    rate_limit_share_file,
+    rate_limit_share_public,
+)
 
 router = APIRouter(prefix="/api/shares", tags=["Temporary Doctor Sharing"])
 
@@ -81,6 +87,46 @@ def open_public_share(
     return _share_response(envelope)
 
 
+@router.get(
+    "/public/{token}/records/{record_id}/file",
+    dependencies=[Depends(rate_limit_share_file)],
+    responses={
+        404: {"model": ErrorResponse, "description": "Share link or shared file not found."},
+        409: {"model": ErrorResponse, "description": "Stored file checksum mismatch."},
+        410: {"model": ErrorResponse, "description": "Share link expired or revoked."},
+        429: {"model": ErrorResponse, "description": "Too many requests."},
+    },
+    summary="Preview or download an original file included in a valid doctor share link",
+    description=(
+        "Streams the exact original uploaded file (PNG, JPG, WebP, or PDF) only if the share "
+        "token is valid, unexpired, and unrevoked and the requested record_id is explicitly "
+        "part of that share."
+    ),
+)
+def get_public_share_file(
+    token: str,
+    record_id: str,
+    download: bool = Query(default=False),
+    share_repo: ShareRepository = Depends(get_share_repository),
+    record_repo: HealthRecordRepository = Depends(get_health_record_repository),
+) -> Response:
+    file_bytes, mime_type, filename, force_attachment = share_service.get_public_share_file(
+        share_repo, record_repo, token, record_id
+    )
+    as_attachment = bool(download or force_attachment)
+    disp = "attachment" if as_attachment else "inline"
+    headers = {
+        **_PRIVATE_SHARE_HEADERS,
+        "Content-Disposition": f'{disp}; filename="{filename}"',
+        "Content-Length": str(len(file_bytes)),
+    }
+    if not as_attachment:
+        # Allow same-origin Doctor Share page to render PDFs inline while blocking cross-origin framing.
+        headers["X-Frame-Options"] = "SAMEORIGIN"
+        headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+    return Response(content=file_bytes, media_type=mime_type, headers=headers)
+
+
 @router.post(
     "/revoke-all",
     response_model=ApiResponse[RevokeAllSharesData],
@@ -113,9 +159,12 @@ def create_share(
     user: UserProfile = Depends(get_current_user),
     user_repo: UserDataRepository = Depends(get_user_data_repository),
     share_repo: ShareRepository = Depends(get_share_repository),
+    record_repo: HealthRecordRepository = Depends(get_health_record_repository),
 ) -> JSONResponse:
     return _share_response(
-        share_service.create_share(share_repo, user_repo, user, payload),
+        share_service.create_share(
+            share_repo, user_repo, user, payload, record_repo=record_repo
+        ),
         status_code=201,
     )
 

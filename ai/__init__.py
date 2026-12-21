@@ -1,4 +1,4 @@
-"""ArogyaNav AI/ML package (HackXCraft).
+"""Arogya AI/ML package (HackXCraft).
 
 Standalone Python modules returning JSON-serializable dicts so the FastAPI
 backend can import them cleanly without coupling to internal ML/OCR logic.

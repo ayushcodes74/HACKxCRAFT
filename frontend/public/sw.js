@@ -1,4 +1,4 @@
-const CACHE_NAME = "arogyanav-shell-v2";
+const CACHE_NAME = "arogya-shell-v2";
 const SHELL_URLS = [
   "/",
   "/index.html",

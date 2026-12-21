@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 
-logger = logging.getLogger("arogyanav.llm")
+logger = logging.getLogger("arogya.llm")
 
 
 def _strip_json_fences(raw: str) -> str:
@@ -92,6 +92,7 @@ class LLMClient:
             p.strip().lower() for p in raw_vis_order.split(",") if p.strip()
         ]
         self.timeout_sec = timeout_sec
+        self.last_error_note: str | None = None
 
     def provider_status(self) -> dict[str, Any]:
         """Return safe configuration status without revealing secrets."""
@@ -133,12 +134,27 @@ class LLMClient:
                 resp = client.post(url, headers=headers, json=body)
                 if resp.status_code != 200:
                     logger.warning("LLM provider returned HTTP %s for model %s.", resp.status_code, model)
+                    self._record_error(url, resp.status_code)
                     return None
                 data = resp.json()
                 return data["choices"][0]["message"]["content"]
         except Exception as exc:
             logger.warning("LLM provider call failed (%s) for model %s.", type(exc).__name__, model)
+            provider_label = "Groq" if "groq.com" in url else ("OpenRouter" if "openrouter.ai" in url else "Cloud AI")
+            self._append_error(f"{provider_label} unavailable ({type(exc).__name__})")
             return None
+
+    def _record_error(self, url: str, status_code: int) -> None:
+        provider_label = "Groq" if "groq.com" in url else ("OpenRouter" if "openrouter.ai" in url else "Cloud AI")
+        reason = "rate-limited (HTTP 429)" if status_code == 429 else f"HTTP {status_code}"
+        self._append_error(f"{provider_label} {reason}")
+
+    def _append_error(self, note: str) -> None:
+        if self.last_error_note:
+            if note not in self.last_error_note:
+                self.last_error_note = f"{self.last_error_note}; {note}"
+        else:
+            self.last_error_note = note
 
     def complete_json(
         self,
@@ -147,6 +163,7 @@ class LLMClient:
         temperature: float = 0.2,
     ) -> dict[str, Any] | None:
         """Try Groq -> OpenRouter to produce a parsed JSON object; else None."""
+        self.last_error_note = None
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -169,7 +186,7 @@ class LLMClient:
                     model=self.openrouter_model,
                     messages=messages,
                     json_mode=False,
-                    extra_headers={"X-Title": "ArogyaNav HackXCraft"},
+                    extra_headers={"X-Title": "Arogya HackXCraft"},
                     temperature=temperature,
                 )
             if raw:
@@ -241,7 +258,7 @@ class LLMClient:
                     api_key=self.openrouter_api_key,
                     model=self.openrouter_vision_model,
                     messages=messages,
-                    extra_headers={"X-Title": "ArogyaNav HackXCraft"},
+                    extra_headers={"X-Title": "Arogya HackXCraft"},
                     temperature=0.1,
                 )
             if raw:

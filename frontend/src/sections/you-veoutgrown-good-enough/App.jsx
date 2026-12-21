@@ -157,7 +157,7 @@ function Headline() {
         </h2>
         <p className="desktop-intro">
           <b>
-            ArogyaNav gives you clear cost ranges, scheme rules, and diagnostic
+            Arogya gives you clear cost ranges, scheme rules, and diagnostic
             savings before you visit.
           </b>
           <br />

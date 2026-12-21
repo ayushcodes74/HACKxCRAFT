@@ -191,7 +191,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         import logging
 
-        logging.getLogger("arogyanav").exception(
+        logging.getLogger("arogya").exception(
             "Unhandled error on %s %s", request.method, request.url.path
         )
         return _error_json_response(

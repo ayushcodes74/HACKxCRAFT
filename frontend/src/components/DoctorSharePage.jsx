@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { apiFetch, humanizeLabel } from "../api/client";
+import { fileTypeLabel, formatFileSize } from "../state/healthStore";
 
 function formatDateTime(iso) {
   if (!iso) return "—";
@@ -38,7 +39,7 @@ export default function DoctorSharePage({ token }) {
 
   useEffect(() => {
     const prevTitle = document.title;
-    document.title = "Shared Medical Summary · ArogyaNav (Read-Only)";
+    document.title = "Shared Medical Summary · Arogya (Read-Only)";
     let meta = document.querySelector('meta[name="robots"]');
     let created = false;
     if (!meta) {
@@ -106,11 +107,11 @@ export default function DoctorSharePage({ token }) {
   const isExpiredNow = remaining === "Expired";
 
   return (
-    <div className="arogyanav-app doctor-share-shell">
+    <div className="arogya-app doctor-share-shell">
       <div className="doctor-share-container">
         <header className="doctor-share-header">
           <div>
-            <div className="doctor-share-brand">ArogyaNav · Temporary Doctor View</div>
+            <div className="doctor-share-brand">Arogya · Temporary Doctor View</div>
             <h1>Read-Only Shared Medical Summary</h1>
             <p className="muted" style={{ margin: "4px 0 0" }}>
               No doctor login required. Only records explicitly selected by the patient are visible.
@@ -247,6 +248,76 @@ export default function DoctorSharePage({ token }) {
                         <p style={{ margin: "6px 0 0", fontSize: "0.9rem", lineHeight: 1.45 }}>
                           {rec.summary}
                         </p>
+                      )}
+                      {rec.has_file && rec.file_url ? (
+                        <div className="doctor-share-file-box">
+                          <div className="doctor-share-file-head">
+                            <div className="doctor-share-file-meta">
+                              <span className="badge badge-ok">
+                                {fileTypeLabel(rec.mime_type, rec.original_filename)}
+                              </span>
+                              <strong style={{ fontSize: "0.86rem", wordBreak: "break-word" }}>
+                                {rec.original_filename || rec.title}
+                              </strong>
+                              {rec.file_size_bytes ? (
+                                <span className="muted" style={{ fontSize: "0.78rem" }}>
+                                  ({formatFileSize(rec.file_size_bytes)})
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="doctor-share-file-actions no-print">
+                              <a
+                                href={rec.file_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                referrerPolicy="no-referrer"
+                                className="btn btn-secondary btn-sm"
+                              >
+                                Open Full File ↗
+                              </a>
+                              <a
+                                href={`${rec.file_url}?download=true`}
+                                referrerPolicy="no-referrer"
+                                className="btn btn-primary btn-sm"
+                              >
+                                Download Original
+                              </a>
+                            </div>
+                          </div>
+                          {String(rec.mime_type || "").startsWith("image/") ? (
+                            <a
+                              href={rec.file_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              referrerPolicy="no-referrer"
+                              className="doctor-share-img-link"
+                              title="Open full-resolution image"
+                            >
+                              <img
+                                src={rec.file_url}
+                                alt={rec.original_filename || rec.title}
+                                className="doctor-share-file-img"
+                                referrerPolicy="no-referrer"
+                              />
+                            </a>
+                          ) : String(rec.mime_type || "") === "application/pdf" ? (
+                            <>
+                              <iframe
+                                src={rec.file_url}
+                                title={rec.original_filename || rec.title}
+                                className="doctor-share-pdf-frame no-print"
+                                referrerPolicy="no-referrer"
+                              />
+                              <div className="muted no-print" style={{ fontSize: "0.74rem", marginTop: 4 }}>
+                                On mobile browsers, tap <strong>Open Full File ↗</strong> or <strong>Download Original</strong> to view all PDF pages.
+                              </div>
+                            </>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="muted" style={{ fontSize: "0.78rem", marginTop: 6 }}>
+                          No original file attached — text summary only.
+                        </div>
                       )}
                       {rec.raw_text && (
                         <div style={{ marginTop: 8 }}>

@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint for ArogyaNav Backend (Modules 1-5 + AI/ML Track)."""
+"""FastAPI application entrypoint for Arogya Backend (Modules 1-5 + AI/ML Track)."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from app.routers import (
     symptoms,
 )
 
-logger = logging.getLogger("arogyanav")
+logger = logging.getLogger("arogya")
 
 
 def _probe_optional_database() -> bool:
@@ -83,7 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=cfg.app_version,
         lifespan=lifespan,
         description=(
-            "ArogyaNav Backend (HackXCraft — Bhopal, MP) — Modules 1-5 + AI/ML Track:\n"
+            "Arogya Backend (HackXCraft — Bhopal, MP) — Modules 1-5 + AI/ML Track:\n"
             "- **Modules 1-3:** Facility Discovery & Comparison, Cost Estimation & "
             "Deterministic Coverage Rules, Local OCR & Jan Aushadhi Store Discovery.\n"
             "- **Modules 4-5:** Firebase Auth (Email/Password JWT & Google) + Google OAuth-authenticated "
@@ -134,12 +134,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def share_security_headers(request, call_next):
         response = await call_next(request)
         if request.url.path.startswith("/api/shares") or request.url.path.startswith("/api/records"):
-            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
-            response.headers["Pragma"] = "no-cache"
-            response.headers["Referrer-Policy"] = "no-referrer"
-            response.headers["X-Robots-Tag"] = "noindex, nofollow"
-            response.headers["X-Content-Type-Options"] = "nosniff"
-            response.headers["X-Frame-Options"] = "DENY"
+            response.headers.setdefault(
+                "Cache-Control", "no-store, no-cache, must-revalidate, private"
+            )
+            response.headers.setdefault("Pragma", "no-cache")
+            response.headers.setdefault("Referrer-Policy", "no-referrer")
+            response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("X-Frame-Options", "DENY")
         return response
 
     application.include_router(health.router)

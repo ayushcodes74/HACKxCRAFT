@@ -1,4 +1,4 @@
-# ArogyaNav AI/ML Track — Integration & Run Guide
+# Arogya AI/ML Track — Integration & Run Guide
 
 Standalone Python package (`ai/`) wired into FastAPI via [ai.py](file:///c:/hackxcraft/backend/app/routers/ai.py) using the backend's standard `{ data, meta, error }` response envelope. Zero breaking changes to Backend Modules 1–5.
 

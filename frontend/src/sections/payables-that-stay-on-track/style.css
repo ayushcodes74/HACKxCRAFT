@@ -19,7 +19,7 @@
 .receipt{clip-path:none;filter:none;box-shadow:0 0 15px #0001;position:relative}.receipt:before{content:'';position:absolute;top:-4px;left:0;right:0;height:4px;background:linear-gradient(135deg,transparent 50%,white 50%) 0 0/8px 8px repeat-x,linear-gradient(225deg,transparent 50%,white 50%) 0 0/8px 8px repeat-x}
 .upload.scanning{background:#f4f6fb;border-color:#b6c6e7}.upload h3,.payment h3.complete{letter-spacing:-.03em}
 .method b{display:block;line-height:1.25}.method p{margin-top:.3cqw}
-.arogyanav-mock{height:100%;display:flex;flex-direction:column;background:#fff;overflow:hidden;box-shadow:0 16px 40px #00000014;container-type:inline-size}
+.arogya-mock{height:100%;display:flex;flex-direction:column;background:#fff;overflow:hidden;box-shadow:0 16px 40px #00000014;container-type:inline-size}
 .mock-chrome{display:flex;align-items:center;gap:1.5cqw;padding:1cqw 1.6cqw;background:#f5f4ef;border-bottom:1px solid #e5e1d4}
 .mock-dots{display:flex;gap:.6cqw}.mock-dots span{width:.9cqw;height:.9cqw;border-radius:50%;display:block}
 .mock-url{margin:0 auto;background:#fff;border:1px solid #e5e1d4;border-radius:.5cqw;padding:.35cqw 3cqw;font-size:1.15cqw;color:#555}

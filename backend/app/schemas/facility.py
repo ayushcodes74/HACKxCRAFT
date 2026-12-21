@@ -46,7 +46,7 @@ class Doctor(ProvenanceMixin):
 
 
 class Hospital(ProvenanceMixin):
-    """Core hospital resource matching the agreed ArogyaNav data specification."""
+    """Core hospital resource matching the agreed Arogya data specification."""
 
     hospital_id: str = Field(..., description="Unique hospital identifier.")
     name: str = Field(..., description="Hospital display name.")
@@ -122,7 +122,7 @@ class HospitalWithDoctors(Hospital):
 
 
 class DiagnosticLab(ProvenanceMixin):
-    """Core diagnostic lab resource matching the agreed ArogyaNav data specification."""
+    """Core diagnostic lab resource matching the agreed Arogya data specification."""
 
     lab_id: str = Field(..., description="Unique diagnostic lab identifier.")
     name: str = Field(..., description="Diagnostic lab display name.")

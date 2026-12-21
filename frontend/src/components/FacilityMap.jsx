@@ -53,6 +53,7 @@ export default function FacilityMap({
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const layerRef = useRef(null);
+  const lastBoundsRef = useRef(null);
   const [activeLayers, setActiveLayers] = useState(defaultLayers);
 
   useEffect(() => {
@@ -66,7 +67,16 @@ export default function FacilityMap({
         Number.isFinite(centerLng) ? centerLng : 77.4195,
       ],
       zoom: 12,
-      scrollWheelZoom: false,
+      minZoom: 10,
+      maxZoom: 19,
+      scrollWheelZoom: true,
+      wheelDebounceTime: 40,
+      wheelPxPerZoomLevel: 90,
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      touchZoom: true,
+      doubleClickZoom: true,
+      boxZoom: true,
     });
 
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -77,14 +87,42 @@ export default function FacilityMap({
     layerRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
-    const t = setTimeout(() => map.invalidateSize(), 150);
+    const t = setTimeout(() => map.invalidateSize({ animate: false }), 150);
+    const resizeObs =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => map.invalidateSize({ animate: false }))
+        : null;
+    if (resizeObs && containerRef.current) {
+      resizeObs.observe(containerRef.current);
+    }
     return () => {
       clearTimeout(t);
+      resizeObs?.disconnect();
       map.remove();
       mapRef.current = null;
       layerRef.current = null;
     };
   }, []);
+
+  const handleResetView = () => {
+    const map = mapRef.current;
+    const bounds = lastBoundsRef.current;
+    if (!map || !bounds || bounds.length === 0) return;
+    if (bounds.length > 1) {
+      map.flyToBounds(bounds, { padding: [32, 32], maxZoom: 14, duration: 0.45 });
+    } else {
+      map.flyTo(bounds[0], 13, { duration: 0.45 });
+    }
+  };
+
+  const attachZoomOnClick = (map, marker, lat, lng, targetZoom = 16) => {
+    marker.on("click", () => {
+      const nextZoom = Math.max(map.getZoom(), targetZoom);
+      map.flyTo([lat, lng], nextZoom, { duration: 0.5 });
+      marker.openPopup();
+    });
+    return marker;
+  };
 
   const counts = useMemo(
     () => ({
@@ -111,7 +149,7 @@ export default function FacilityMap({
       const uLng = Number(coords.lng);
       if (Number.isFinite(uLat) && Number.isFinite(uLng)) {
         bounds.push([uLat, uLng]);
-        L.marker([uLat, uLng], {
+        const userMarker = L.marker([uLat, uLng], {
           icon: L.divIcon({
             className: "an-map-pin-wrapper",
             html: `<div class="an-user-dot" title="Your Location"></div>`,
@@ -123,6 +161,7 @@ export default function FacilityMap({
           .bindTooltip("<strong>Your Location</strong>", { direction: "top" })
           .bindPopup("<strong>Your Selected Location</strong>")
           .addTo(layer);
+        attachZoomOnClick(map, userMarker, uLat, uLng, 15.5);
       }
     }
 
@@ -167,6 +206,7 @@ export default function FacilityMap({
           .bindTooltip(hoverHtml, { direction: "top", sticky: false })
           .bindPopup(popupHtml)
           .addTo(layer);
+        attachZoomOnClick(map, marker, lat, lng, 16);
         if (isHi && !compact) marker.openPopup();
       }
     }
@@ -205,13 +245,14 @@ export default function FacilityMap({
             </div>
           </div>
         `;
-        L.marker([lat, lng], {
+        const labMarker = L.marker([lat, lng], {
           icon: createPinIcon("#1d4ed8", "🧪", 26),
           zIndexOffset: 150,
         })
           .bindTooltip(hoverHtml, { direction: "top" })
           .bindPopup(popupHtml)
           .addTo(layer);
+        attachZoomOnClick(map, labMarker, lat, lng, 16);
       }
     }
 
@@ -244,13 +285,14 @@ export default function FacilityMap({
             </div>
           </div>
         `;
-        L.marker([lat, lng], {
+        const storeMarker = L.marker([lat, lng], {
           icon: createPinIcon("#0d9488", "💊", 26),
           zIndexOffset: 120,
         })
           .bindTooltip(hoverHtml, { direction: "top" })
           .bindPopup(popupHtml)
           .addTo(layer);
+        attachZoomOnClick(map, storeMarker, lat, lng, 16);
       }
     }
 
@@ -287,13 +329,14 @@ export default function FacilityMap({
             </div>
           </div>
         `;
-        L.marker([lat, lng], {
+        const bbMarker = L.marker([lat, lng], {
           icon: createPinIcon("#b91c1c", "🩸", 26),
           zIndexOffset: 160,
         })
           .bindTooltip(hoverHtml, { direction: "top" })
           .bindPopup(popupHtml)
           .addTo(layer);
+        attachZoomOnClick(map, bbMarker, lat, lng, 16);
       }
     }
 
@@ -325,16 +368,18 @@ export default function FacilityMap({
             </div>
           </div>
         `;
-        L.marker([lat, lng], {
+        const ambMarker = L.marker([lat, lng], {
           icon: createPinIcon("#ea580c", "🚑", 26),
           zIndexOffset: 180,
         })
           .bindTooltip(hoverHtml, { direction: "top" })
           .bindPopup(popupHtml)
           .addTo(layer);
+        attachZoomOnClick(map, ambMarker, lat, lng, 16);
       }
     }
 
+    lastBoundsRef.current = bounds;
     if (bounds.length > 1) {
       map.fitBounds(bounds, { padding: [32, 32], maxZoom: 14 });
     } else if (bounds.length === 1) {
@@ -389,18 +434,34 @@ export default function FacilityMap({
           </div>
         </div>
       )}
-      <div
-        ref={containerRef}
-        aria-label={title}
-        style={{
-          width: "100%",
-          height,
-          borderRadius: 12,
-          border: "1px solid var(--border)",
-          overflow: "hidden",
-          zIndex: 1,
-        }}
-      />
+      <div style={{ position: "relative" }}>
+        <div
+          ref={containerRef}
+          aria-label={title}
+          style={{
+            width: "100%",
+            height,
+            borderRadius: 12,
+            border: "1px solid var(--border)",
+            overflow: "hidden",
+            zIndex: 1,
+          }}
+        />
+        <button
+          type="button"
+          className="map-reset-btn"
+          onClick={handleResetView}
+          title="Zoom back out to fit all visible pins"
+          aria-label="Reset map zoom to show all pins"
+        >
+          Reset View
+        </button>
+      </div>
+      {!compact && (
+        <div className="muted" style={{ fontSize: "0.75rem", marginTop: 8 }}>
+          Scroll / pinch with mousepad to zoom · Click any icon to smoothly zoom in &amp; open details.
+        </div>
+      )}
     </section>
   );
 }

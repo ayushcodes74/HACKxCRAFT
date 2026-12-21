@@ -32,7 +32,7 @@ from app.services.medicine_service import (
 from app.services.metadata import build_response_meta
 from app.services.ocr_engine import OCREngine
 
-logger = logging.getLogger("arogyanav")
+logger = logging.getLogger("arogya")
 _ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 _ALLOWED_MIME_TYPES = {"image/jpeg", "image/jpg", "image/png"}
 _JPEG_MAGIC = b"\xff\xd8\xff"

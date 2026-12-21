@@ -33,6 +33,14 @@ _POLICY_TRIGGER_RE = re.compile(
     r"\b(ayushman|pm-?jay|pmjay|cghs|lic|bhel|policybazaar|policy|insurance|cover|covered|coverage|cashless|bima)\b|बीमा|आयुष्मान|कवर|पॉलिसी",
     re.IGNORECASE,
 )
+_MAP_TRIGGER_RE = re.compile(
+    r"\b(map|nearby|near me|closest|nearest|location|directions|route|distance|blood bank|ambulance|jan aushadhi|diagnostic lab|lab near)\b|नज़दीक|पास में|नक्शा|लोकेशन|ब्लड बैंक|एम्बुलेंस|जन औषधि",
+    re.IGNORECASE,
+)
+_GREETING_RE = re.compile(
+    r"^\s*(hi+|hello+|helo+|hlo+|hey+|namaste|namaskar|pranam|salaam|good\s+(?:morning|afternoon|evening|night)|kaise\s+ho|kya\s+haal(?:\s+hai)?|thanks?|thank\s+you|shukriya|dhanyavaad|ok+|okay|bye|नमस्ते|नमस्कार|प्रणाम|धन्यवाद|शुक्रिया|कैसे\s+हो)\s*[!.?।]*\s*$",
+    re.IGNORECASE,
+)
 _UNSAFE_DIAGNOSIS_RE = re.compile(
     r"\b(you definitely have|confirmed diagnosis|i diagnose you with|you are diagnosed with|take \d+\s*mg)\b",
     re.IGNORECASE,
@@ -150,7 +158,16 @@ def _build_emergency_response(
         "journey_steps": [],
         "action_links": [{"label": "Open Emergency Tab", "route": "/emergency"}, {"label": "Call 108", "route": "tel:108"}],
         "plan_update_payload": None,
+        "display_sections": {
+            "show_coverage": False,
+            "show_cost_comparison": False,
+            "show_hospital_comparison": False,
+            "show_hospitals": bool(er_hospitals),
+            "show_map": True,
+            "show_journey": False,
+        },
         "llm_engine": llm_engine,
+        "llm_status_note": None,
         "disclaimer": disclaimer,
     }
 
@@ -193,25 +210,28 @@ def _check_policy_coverage(
         cat_ok = (not spec_low) or (spec_low in cats) or (spec_low == "general" and "general medicine" in cats)
         if is_opd and not rule.get("covers_opd"):
             status = "likely_not_covered"
-            reason = (
-                f"{rule['plan_name']}: OPD परामर्श सामान्यतः कवर नहीं है (केवल अस्पताल में भर्ती/सर्वेक्षित पैकेज)।"
-                if lang == "hi"
-                else f"{rule['plan_name']}: Routine OPD is typically NOT covered (hospitalization/packages only)."
-            )
+            if lang == "hi":
+                reason = f"{rule['plan_name']}: OPD परामर्श सामान्यतः कवर नहीं है (केवल अस्पताल में भर्ती/सर्वेक्षित पैकेज)।"
+            elif lang == "hinglish":
+                reason = f"{rule['plan_name']}: Routine OPD generally cover nahi hota (sirf hospitalization/packages cover hote hain)."
+            else:
+                reason = f"{rule['plan_name']}: Routine OPD is typically NOT covered (hospitalization/packages only)."
         elif cat_ok:
             status = "likely_covered"
-            reason = (
-                f"{rule['plan_name']}: संभावित रूप से कवर (नियम आधारित डेमो जांच; वार्षिक सीमा ₹{rule['annual_limit_inr'] or 'लागू नियमानुसार'})।"
-                if lang == "hi"
-                else f"{rule['plan_name']}: Likely covered under demo rules (annual limit ₹{rule['annual_limit_inr'] or 'per entitlement'}; verify active policy & empanelment)."
-            )
+            if lang == "hi":
+                reason = f"{rule['plan_name']}: संभावित रूप से कवर (नियम आधारित डेमो जांच; वार्षिक सीमा ₹{rule['annual_limit_inr'] or 'लागू नियमानुसार'})।"
+            elif lang == "hinglish":
+                reason = f"{rule['plan_name']}: Demo rules ke hisaab se likely covered hai (annual limit ₹{rule['annual_limit_inr'] or 'entitlement ke hisaab se'}; active policy & empanelment verify karein)."
+            else:
+                reason = f"{rule['plan_name']}: Likely covered under demo rules (annual limit ₹{rule['annual_limit_inr'] or 'per entitlement'}; verify active policy & empanelment)."
         else:
             status = "cannot_determine"
-            reason = (
-                f"{rule['plan_name']}: {specialty} के लिए डेमो नियम स्पष्ट नहीं — बीमा प्रदाता से पुष्टि करें।"
-                if lang == "hi"
-                else f"{rule['plan_name']}: Coverage for {specialty} is not listed in demo rules — verify with insurer."
-            )
+            if lang == "hi":
+                reason = f"{rule['plan_name']}: {specialty} के लिए डेमो नियम स्पष्ट नहीं — बीमा प्रदाता से पुष्टि करें।"
+            elif lang == "hinglish":
+                reason = f"{rule['plan_name']}: {specialty} ke liye demo rules clear nahi hain — insurer se confirm karein."
+            else:
+                reason = f"{rule['plan_name']}: Coverage for {specialty} is not listed in demo rules — verify with insurer."
         results.append(
             {
                 "plan_id": pid,
@@ -252,6 +272,14 @@ def _build_journey(
             {"step": 4, "title": "जन औषधि जेनेरिक विकल्प", "detail": "प्रिस्क्रिप्शन अपलोड कर Jan Aushadhi Kendra के संभावित जेनेरिक दाम देखें (डॉक्टर/फार्मासिस्ट से पुष्टि करें)।", "type": "pharmacy"},
             {"step": 5, "title": "फॉलो-अप रिमाइंडर", "detail": f"यदि लक्षण ठीक न हों तो {followup_date} तक दोबारा जांच की याद सेट करें।", "type": "reminder", "suggested_date": followup_date},
         ]
+    if lang == "hinglish":
+        return [
+            {"step": 1, "title": "Safe Initial Care", "detail": safe_remedy or "Aaram karein aur symptoms par nazar rakhein.", "type": "self_care"},
+            {"step": 2, "title": f"{specialty} Specialist Se Milein", "detail": f"Aapki preference ke hisaab se {hosp_name}{cost_str} ek achha option hai.", "type": "appointment"},
+            {"step": 3, "title": "Lab Tests Par Bachat", "detail": "Agar doctor test likhein, to hospital rate se pehle nearby independent labs ke rates compare karein.", "type": "diagnostics"},
+            {"step": 4, "title": "Jan Aushadhi Generic Options", "detail": "Prescription upload karke retail vs Jan Aushadhi Kendra ke rates dekhein (pharmacist se verify karein).", "type": "pharmacy"},
+            {"step": 5, "title": "Follow-Up Reminder", "detail": f"Agar symptoms theek na hon to {followup_date} tak follow-up check-in set karein.", "type": "reminder", "suggested_date": followup_date},
+        ]
     return [
         {"step": 1, "title": "Safe Interim Comfort Care", "detail": safe_remedy or "Rest and monitor your symptoms.", "type": "self_care"},
         {"step": 2, "title": f"Consult a {specialty} Specialist", "detail": f"Consider {hosp_name}{cost_str} (best match for selected preferences).", "type": "appointment"},
@@ -272,20 +300,23 @@ def handle_chat(
     llm_client: LLMClient | None = None,
 ) -> dict[str, Any]:
     """Handle one conversational turn returning rich structured cards + safe text."""
-    detected_lang = detect_language(message, preferred=lang if lang in {"en", "hi"} else None)
-    disclaimer = NON_DIAGNOSIS_DISCLAIMER_HI if detected_lang == "hi" else NON_DIAGNOSIS_DISCLAIMER_EN
+    requested_hinglish = lang == "hinglish"
+    route_pref = "en" if requested_hinglish else (lang if lang in {"en", "hi"} else None)
+    detected_lang = detect_language(message, preferred=route_pref)
+    response_lang = "hinglish" if requested_hinglish else detected_lang
+    disclaimer = NON_DIAGNOSIS_DISCLAIMER_HI if response_lang == "hi" else NON_DIAGNOSIS_DISCLAIMER_EN
 
     # 1. Symptom routing & strict red-flag priority
     sym = route_symptom(message, preferred_lang=detected_lang)
 
     # 2. Health myth / unsafe remedy detection
-    myth = detect_health_myths(message, lang=detected_lang)
+    myth = detect_health_myths(message, lang="hi" if response_lang == "hi" else "en")
 
     # 3. Emergency short-circuit (sort nearest-first when GPS supplied & attach maps_url)
     if sym["is_emergency_red_flag"]:
         return _build_emergency_response(
             reply_text=sym["red_flag_warning"] or sym["safe_home_remedy"] or "Call 108 immediately.",
-            lang=detected_lang,
+            lang=response_lang,
             sym=sym,
             myth=myth,
             lat=lat,
@@ -385,21 +416,21 @@ def handle_chat(
         suggested_hospitals = enriched_suggested
 
     # 6. Policy coverage check
+    policy_requested = bool(_POLICY_TRIGGER_RE.search(message))
     coverage_summary = None
-    if _POLICY_TRIGGER_RE.search(message) or effective_policies:
-        if _POLICY_TRIGGER_RE.search(message):
-            coverage_summary = _check_policy_coverage(
-                message=message,
-                member_policies=effective_policies or None,
-                specialty=specialty,
-                treatment_type=inferred_tx_type,
-                lang=detected_lang,
-            )
+    if policy_requested:
+        coverage_summary = _check_policy_coverage(
+            message=message,
+            member_policies=effective_policies or None,
+            specialty=specialty,
+            treatment_type=inferred_tx_type,
+            lang=response_lang,
+        )
 
     # 6. Personalized 5-step journey (also generated for direct specialty/cost/surgery queries)
     top_hosp = suggested_hospitals[0] if suggested_hospitals else None
     journey = (
-        _build_journey(specialty, top_hosp, detected_lang, sym.get("safe_home_remedy"))
+        _build_journey(specialty, top_hosp, response_lang, sym.get("safe_home_remedy"))
         if (sym["routing_status"] == "matched" or (top_hosp and wants_hospitals))
         else []
     )
@@ -424,14 +455,42 @@ def handle_chat(
             }
 
     # 8. Compose safe deterministic base reply
+    is_greeting = (
+        sym["routing_status"] != "matched"
+        and not wants_hospitals
+        and not policy_requested
+        and not myth["flagged"]
+        and bool(_GREETING_RE.match(message or ""))
+    )
     parts: list[str] = []
     if myth["flagged"]:
         parts.append(f"⚠️ {myth['flags'][0]['warning']}")
-    if sym.get("safe_home_remedy") and (sym["routing_status"] == "matched" or not coverage_summary):
+    if is_greeting:
+        if response_lang == "hi":
+            parts.append(
+                "नमस्ते! मैं Arogya हूँ। अपने लक्षण, किसी दवा/टेस्ट का नाम, अस्पताल या खर्च का सवाल, "
+                "या बीमा योजना (जैसे PM-JAY / CGHS / LIC) बताएं — मैं तुरंत मदद करूंगा।"
+            )
+        elif response_lang == "hinglish":
+            parts.append(
+                "Namaste! Main Arogya hoon. Apne symptoms, kisi dawai/test ka naam, hospital ya kharch "
+                "ka sawal, ya insurance scheme (jaise PM-JAY / CGHS / LIC) batayein — main turant help karunga."
+            )
+        else:
+            parts.append(
+                "Hello! I'm Arogya. Tell me your symptoms, a medicine or lab test, a hospital or cost "
+                "question, or an insurance scheme (like PM-JAY / CGHS / LIC), and I'll help right away."
+            )
+    elif sym["routing_status"] != "matched" and not coverage_summary and not myth["flagged"] and response_lang == "hinglish":
+        parts.append(
+            "Mujhe exact symptom samajh nahi aaya. Kripya batayein takleef kahan hai, kitne din se hai, "
+            "aur kya bukhar ya saans lene me dikkat hai? General samasya ke liye General Medicine doctor se milna sabse safe hai."
+        )
+    elif sym.get("safe_home_remedy") and (sym["routing_status"] == "matched" or not coverage_summary):
         parts.append(sym["safe_home_remedy"])
     if top_hosp:
         dist_txt = (
-            (f", ~{top_hosp['distance_km']} किमी" if detected_lang == "hi" else f", ~{top_hosp['distance_km']} km")
+            (f", ~{top_hosp['distance_km']} किमी" if response_lang == "hi" else f", ~{top_hosp['distance_km']} km")
             if top_hosp.get("distance_km") is not None
             else ""
         )
@@ -443,15 +502,21 @@ def handle_chat(
         cost_txt = f"₹{int(display_gross):,}" if display_gross is not None else "N/A"
         net_note = ""
         if effective_policies and top_hosp.get("net_expected_inr") is not None and top_hosp.get("gross_expected_inr") is not None:
-            net_note = (
-                f" | पॉलिसी के बाद अनुमानित खर्च: ₹{int(top_hosp['net_expected_inr']):,} (पहले ₹{int(top_hosp['gross_expected_inr']):,})"
-                if detected_lang == "hi"
-                else f" | est. after selected policies: ₹{int(top_hosp['net_expected_inr']):,} (gross ₹{int(top_hosp['gross_expected_inr']):,})"
-            )
-        if detected_lang == "hi":
+            if response_lang == "hi":
+                net_note = f" | पॉलिसी के बाद अनुमानित खर्च: ₹{int(top_hosp['net_expected_inr']):,} (पहले ₹{int(top_hosp['gross_expected_inr']):,})"
+            elif response_lang == "hinglish":
+                net_note = f" | policy ke baad est. kharch: ₹{int(top_hosp['net_expected_inr']):,} (gross ₹{int(top_hosp['gross_expected_inr']):,})"
+            else:
+                net_note = f" | est. after selected policies: ₹{int(top_hosp['net_expected_inr']):,} (gross ₹{int(top_hosp['gross_expected_inr']):,})"
+        if response_lang == "hi":
             parts.append(
                 f"यदि आराम न मिले तो **{specialty}** विशेषज्ञ से मिलें। चयनित प्राथमिकता अनुसार उपयुक्त विकल्प: "
                 f"**{top_hosp['name']}** (अनुमानित {inferred_tx_type.upper()}: {cost_txt}{dist_txt}{net_note})।"
+            )
+        elif response_lang == "hinglish":
+            parts.append(
+                f"Agar aaram na mile to **{specialty}** specialist se milein. Best option: "
+                f"**{top_hosp['name']}** (est. {inferred_tx_type.upper()}: {cost_txt}{dist_txt}{net_note})."
             )
         else:
             parts.append(
@@ -465,15 +530,21 @@ def handle_chat(
 
     reply_text = "\n\n".join(parts)
     llm_engine = "deterministic_offline"
+    llm_status_note: str | None = None
 
     # 9. Optional Groq -> OpenRouter phrasing polish & unmatched-symptom fallback
     # (never overrides deterministic red flags or invents hospitals/prices!)
     if llm_client is not None and not myth["flagged"]:
-        lang_label = "natural Hindi (Devanagari)" if detected_lang == "hi" else "clear concise English"
+        if response_lang == "hi":
+            lang_label = "natural Hindi (Devanagari)"
+        elif response_lang == "hinglish":
+            lang_label = "natural Hinglish (simple conversational Hindi in Roman English letters mixed with common English medical terms, NO Devanagari)"
+        else:
+            lang_label = "clear concise English"
         if sym["routing_status"] == "matched" or coverage_summary:
             polished = llm_client.complete_json(
                 system_prompt=(
-                    "You are ArogyaNav, a careful Indian healthcare navigation assistant. "
+                    "You are Arogya, a careful Indian healthcare navigation assistant. "
                     "NEVER diagnose, NEVER name, suggest, or prescribe ANY medicine or OTC drug "
                     "(no paracetamol, ibuprofen, antibiotics, antacids, etc.), NEVER invent hospital names or prices, "
                     "briefly mention key red-flag "
@@ -507,7 +578,7 @@ def handle_chat(
                     }
                     return _build_emergency_response(
                         reply_text=polished["reply_text"].strip(),
-                        lang=detected_lang,
+                        lang=response_lang,
                         sym=sym,
                         myth=myth,
                         lat=lat,
@@ -520,11 +591,13 @@ def handle_chat(
                 else:
                     reply_text = polished["reply_text"].strip()
                     llm_engine = provider
+            else:
+                llm_status_note = getattr(llm_client, "last_error_note", None)
         else:
             allowed_specs = ", ".join(sorted(set(_CANONICAL_SPECIALTIES.values())))
             guided = llm_client.complete_json(
                 system_prompt=(
-                    "You are ArogyaNav, a careful Indian healthcare navigation assistant. "
+                    "You are Arogya, a careful Indian healthcare navigation assistant. "
                     "The user's message did not match the static symptom dictionary. "
                     "NEVER diagnose, NEVER name, suggest, or prescribe ANY medicine, drug, or OTC painkiller "
                     "(no ibuprofen, paracetamol, antibiotics, antacids, etc.) or dosage, "
@@ -558,7 +631,7 @@ def handle_chat(
                     }
                     return _build_emergency_response(
                         reply_text=guided["reply_text"].strip(),
-                        lang=detected_lang,
+                        lang=response_lang,
                         sym=sym,
                         myth=myth,
                         lat=lat,
@@ -588,7 +661,7 @@ def handle_chat(
                         cost_estimator=predict_cost,
                     )
                     top_hosp = suggested_hospitals[0] if suggested_hospitals else None
-                    journey = _build_journey(specialty, top_hosp, detected_lang, None)
+                    journey = _build_journey(specialty, top_hosp, response_lang, None)
                     if top_hosp:
                         action_links.append({"label": f"View {top_hosp['name']}", "route": top_hosp["app_link"]})
                         if top_hosp.get("maps_url"):
@@ -603,10 +676,25 @@ def handle_chat(
                             "app_link": top_hosp["app_link"],
                             "maps_url": top_hosp.get("maps_url"),
                         }
+            else:
+                llm_status_note = getattr(llm_client, "last_error_note", None)
+
+    map_requested = bool(_MAP_TRIGGER_RE.search(message))
+    cost_requested = bool(
+        re.search(r"\b(cost|price|budget|estimate|fees?|charges?|rate|compare|sasta|kharch)\b|खर्च|दाम|कीमत|बजट|तुलना", message, re.I)
+    )
+    display_sections = {
+        "show_coverage": bool(coverage_summary and coverage_summary.get("checks")) or policy_requested,
+        "show_cost_comparison": bool(suggested_hospitals) or cost_requested,
+        "show_hospital_comparison": bool(hospital_comparison and hospital_comparison.get("hospitals")),
+        "show_hospitals": bool(suggested_hospitals),
+        "show_map": bool(suggested_hospitals) or map_requested,
+        "show_journey": bool(journey),
+    }
 
     return {
         "reply_text": reply_text,
-        "lang": detected_lang,
+        "lang": response_lang,
         "is_emergency": False,
         "emergency_helpline": "108",
         "symptom_routing": sym,
@@ -617,6 +705,8 @@ def handle_chat(
         "journey_steps": journey,
         "action_links": action_links,
         "plan_update_payload": plan_payload,
+        "display_sections": display_sections,
         "llm_engine": llm_engine,
+        "llm_status_note": llm_status_note,
         "disclaimer": disclaimer,
     }

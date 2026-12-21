@@ -16,7 +16,7 @@ export const items = [
   },
   {
     "id": "health-insurance-card",
-    "alt": "ArogyaNav Health Insurance Card with medical shield, policy number, member details, and coverage amount",
+    "alt": "Arogya Health Insurance Card with medical shield, policy number, member details, and coverage amount",
     "side": "left",
     "clean": "rotate(-3deg)",
     "width": 856,
@@ -91,7 +91,7 @@ export const items = [
   },
   {
     "id": "medical-tablet",
-    "alt": "Modern black-frame medical tablet displaying ArogyaNav healthcare dashboard with Hospitals Nearby, Medicine Prices, Coverage Details, and Health Tips",
+    "alt": "Modern black-frame medical tablet displaying Arogya healthcare dashboard with Hospitals Nearby, Medicine Prices, Coverage Details, and Health Tips",
     "side": "right",
     "clean": "rotate(2deg)",
     "width": 780,

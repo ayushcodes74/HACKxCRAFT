@@ -87,9 +87,7 @@ function EmptyState({ title, description, endpoint }) {
 export default function AdminPage({ onBack }) {
   const [activeSection, setActiveSection] = useState("overview");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [adminToken, setAdminToken] = useState(
-    () => sessionStorage.getItem("arogyanav_admin_token") || ""
-  );
+  const [adminToken, setAdminToken] = useState(() => sessionStorage.getItem("arogya_admin_token") || "");
   const [analytics, setAnalytics] = useState(null);
   const [hospitals, setHospitals] = useState([]);
   const [labs, setLabs] = useState([]);
@@ -146,9 +144,9 @@ export default function AdminPage({ onBack }) {
   const saveToken = (event) => {
     event.preventDefault();
     if (adminToken.trim()) {
-      sessionStorage.setItem("arogyanav_admin_token", adminToken.trim());
+      sessionStorage.setItem("arogya_admin_token", adminToken.trim());
     } else {
-      sessionStorage.removeItem("arogyanav_admin_token");
+      sessionStorage.removeItem("arogya_admin_token");
     }
     loadData();
   };
@@ -382,8 +380,8 @@ export default function AdminPage({ onBack }) {
         <div className="ap-brand">
           <div className="ap-brand-mark">AN</div>
           <div>
-            <strong>ArogyaNav</strong>
-            <span>Provider Portal</span>
+            <h1>Arogya Admin Portal</h1>
+            <p>Server-side Firebase/Google ID Token &amp; Allowlist Protected Catalog Management</p>
           </div>
         </div>
         <nav className="ap-nav" aria-label="Admin portal navigation">
@@ -669,7 +667,7 @@ export default function AdminPage({ onBack }) {
                 <div className="ap-actions">
                   <button type="submit" className="ap-button ap-button-primary">Authenticate and refresh</button>
                   {adminToken ? (
-                    <button type="button" className="ap-button ap-button-secondary" onClick={() => { sessionStorage.removeItem("arogyanav_admin_token"); setAdminToken(""); }}>Clear override</button>
+                    <button type="button" className="ap-button ap-button-secondary" onClick={() => { sessionStorage.removeItem("arogya_admin_token"); setAdminToken(""); }}>Clear override</button>
                   ) : null}
                 </div>
               </form>

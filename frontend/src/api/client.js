@@ -5,6 +5,19 @@
 
 let authTokenProvider = null;
 
+export function getApiBaseUrl() {
+  const configured = (import.meta.env.VITE_API_BASE_URL || "").trim();
+  return configured ? configured.replace(/\/+$/, "") : "";
+}
+
+export function resolveApiUrl(path) {
+  if (!path) return path;
+  if (/^https?:\/\//i.test(path)) return path;
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) return path;
+  return `${baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
 export function setAuthTokenProvider(providerFn) {
   authTokenProvider = typeof providerFn === "function" ? providerFn : null;
 }
@@ -65,7 +78,7 @@ export async function apiFetch(path, options = {}) {
         headers.set("Authorization", `Bearer ${token}`);
       }
     }
-    return fetch(path, { ...fetchOptions, headers });
+    return fetch(resolveApiUrl(path), { ...fetchOptions, headers });
   };
 
   let res = await runFetch(false);

@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: arogyanav-api
+    runtime: python
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: cd backend && python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: REPOSITORY_BACKEND
+        value: data
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CORS_ALLOW_CREDENTIALS
+        value: "false"
+      - key: MAX_UPLOAD_BYTES
+        value: "5242880"
+      - key: OCR_BACKEND
+        value: rapidocr
+      - key: PREWARM_AI
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: ADMIN_FIREBASE_UIDS
+        sync: false
+      - key: ADMIN_GOOGLE_SUBS
+        sync: false
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

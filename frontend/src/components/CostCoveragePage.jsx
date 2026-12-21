@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { apiFetch, buildMapsUrl, formatInr, humanizeLabel, humanizeReasonText, sanitizeTelHref } from "../api/client";
+import { apiFetch, buildMapsUrl, formatInr, humanizeLabel, humanizeReasonText, resolveApiUrl, sanitizeTelHref } from "../api/client";
 import { getHospitalImage } from "../state/healthStore";
 
 const CMP_SORT_LABELS = {
@@ -82,7 +82,7 @@ export default function CostCoveragePage({ coords, selectedMember, onAddCostPlan
     apiFetch("/api/hospitals?limit=50")
       .then((res) => setHospitals(res.data || []))
       .catch((err) => setCostError(`Could not load hospital list: ${err.message}`));
-    fetch("/data/insurance_rules.json")
+    fetch(resolveApiUrl("/data/insurance_rules.json"))
       .then((r) => (r.ok ? r.json() : []))
       .then((data) => {
         if (Array.isArray(data)) setRules(data);

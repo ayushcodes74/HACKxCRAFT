@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { buildMapsUrl, formatInr, getAuthToken, humanizeLabel } from "../api/client";
+import { buildMapsUrl, formatInr, getAuthToken, humanizeLabel, resolveApiUrl } from "../api/client";
 import {
   AVAILABLE_POLICIES,
   computeMemberTotals,
@@ -63,7 +63,7 @@ export default function FamilyPlansPage({
     try {
       const token = await getAuthToken();
       const url = `/api/records/${encodeURIComponent(rep.vaultRecordId)}/file${download ? "?download=true" : ""}`;
-      const res = await fetch(url, {
+      const res = await fetch(resolveApiUrl(url), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) {

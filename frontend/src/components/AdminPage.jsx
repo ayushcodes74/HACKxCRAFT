@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, formatInr } from "../api/client";
 
 export default function AdminPage({ onBack }) {
-  const [adminToken, setAdminToken] = useState(() => sessionStorage.getItem("arogyanav_admin_token") || "");
+  const [adminToken, setAdminToken] = useState(() => sessionStorage.getItem("arogya_admin_token") || "");
   const [analytics, setAnalytics] = useState(null);
   const [hospitals, setHospitals] = useState([]);
   const [statusMsg, setStatusMsg] = useState("");
@@ -76,7 +76,7 @@ export default function AdminPage({ onBack }) {
 
   const handleSaveToken = (e) => {
     e.preventDefault();
-    sessionStorage.setItem("arogyanav_admin_token", adminToken.trim());
+    sessionStorage.setItem("arogya_admin_token", adminToken.trim());
     loadCatalogAndAnalytics();
   };
 
@@ -195,7 +195,7 @@ export default function AdminPage({ onBack }) {
         <div className="brand">
           <div className="brand-mark">AN</div>
           <div>
-            <h1>ArogyaNav Admin Portal</h1>
+            <h1>Arogya Admin Portal</h1>
             <p>Server-side Firebase/Google ID Token &amp; Allowlist Protected Catalog Management</p>
           </div>
         </div>
@@ -236,7 +236,7 @@ export default function AdminPage({ onBack }) {
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => {
-                sessionStorage.removeItem("arogyanav_admin_token");
+                sessionStorage.removeItem("arogya_admin_token");
                 setAdminToken("");
               }}
             >

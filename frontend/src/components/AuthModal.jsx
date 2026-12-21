@@ -70,7 +70,9 @@ export default function AuthModal({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
-  const [consentChoice, setConsentChoice] = useState(Boolean(auth?.privacyConsent));
+  const [consentChoice, setConsentChoice] = useState(
+    typeof auth?.privacyConsent === "boolean" ? auth.privacyConsent : true
+  );
   const [gsiReady, setGsiReady] = useState(false);
   const gsiContainerRef = useRef(null);
   const gsiCallbacksRef = useRef({ onDirectGoogleSuccess, onClose, onAuthComplete, consentChoice });
@@ -269,7 +271,7 @@ export default function AuthModal({
       <div className="modal-card">
         <div className="card-header">
           <div>
-            <h2>{isRealSession ? "Your Account" : "Sign In to ArogyaNav"}</h2>
+            <h2>{isRealSession ? "Your Account" : "Sign In to Arogya"}</h2>
             <p className="muted">
               {isRealSession
                 ? "Active JWT session verified by the FastAPI backend on protected endpoints."
@@ -346,17 +348,6 @@ export default function AuthModal({
                 </div>
               </div>
             )}
-
-            <label className="check-row" htmlFor="auth-consent-active" style={{ marginTop: 12 }}>
-              <input
-                id="auth-consent-active"
-                name="privacy_consent"
-                type="checkbox"
-                checked={Boolean(auth?.privacyConsent)}
-                onChange={(e) => onToggleConsent(e.target.checked)}
-              />
-              <span>Explicit consent for storing health profile data</span>
-            </label>
 
             <div className="actions">
               <button type="button" className="btn btn-primary" onClick={onClose}>

@@ -8,6 +8,7 @@
       { "label": "Hospitals & Labs", "href": "#app/hospitals" },
       { "label": "Jan Aushadhi Search", "href": "#app/ocr" },
       { "label": "OCR Analyzer", "href": "#app/ocr" },
+      { "label": "Safety & Bill Guard", "href": "#app/guard" },
       { "label": "Admin Portal", "href": "#admin" }
     ]
   },

@@ -14,7 +14,6 @@ Exposes standalone ``ai/`` modules under FastAPI using the standard
 
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 from typing import Any, Literal
@@ -25,7 +24,6 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
 from app.exceptions import AppError, InvalidParametersError, NotFoundError
-from app.repositories.user_data_base import UserDataRepository
 from app.repositories.user_data_provider import get_user_data_repository
 from app.routers.responses import envelope_json_response
 from app.schemas.common import ApiResponse, DataSource, DataStatus, ResponseMeta
@@ -224,7 +222,7 @@ class HospitalCompareRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     member_id: str | None = None
-    lang: Literal["en", "hi"] | None = None
+    lang: Literal["en", "hi", "hinglish"] | None = None
     lat: float | None = Field(default=None, ge=-90.0, le=90.0)
     lng: float | None = Field(default=None, ge=-180.0, le=180.0)
     preference: Literal["balanced", "lowest_cost", "nearest", "best_facilities", "insurance_friendly"] = "balanced"

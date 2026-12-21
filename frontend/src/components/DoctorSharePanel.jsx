@@ -1,7 +1,14 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { apiFetch, humanizeLabel } from "../api/client";
-import { makeId, todayDateString } from "../state/healthStore";
+import {
+  fileTypeLabel,
+  formatFileSize,
+  makeId,
+  mapVaultRecordToReport,
+  normalizeVaultRecordType,
+  todayDateString,
+} from "../state/healthStore";
 
 const EXPIRY_OPTIONS = [
   { minutes: 15, label: "15 minutes" },
@@ -28,11 +35,50 @@ function shareStatusBadge(status) {
   return "badge-warn";
 }
 
+function resolveAppBaseUrl() {
+  const configured = (import.meta.env.VITE_PUBLIC_APP_URL || "").trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        const cleanPath = parsed.pathname.replace(/\/+$/, "");
+        return /\.html?$/i.test(cleanPath)
+          ? `${parsed.origin}${cleanPath}`
+          : `${parsed.origin}${cleanPath}/`;
+      }
+      console.warn(
+        "Ignoring VITE_PUBLIC_APP_URL because it must use http:// or https://."
+      );
+    } catch {
+      console.warn(
+        "Ignoring invalid VITE_PUBLIC_APP_URL; falling back to window.location."
+      );
+    }
+  }
+  const currentPath = window.location.pathname.replace(/\/+$/, "");
+  return /\.html?$/i.test(currentPath)
+    ? `${window.location.origin}${currentPath}`
+    : `${window.location.origin}${currentPath}/`;
+}
+
+function buildShareUrl(sharePath) {
+  const rawPath = String(sharePath || "").trim();
+  if (/^https?:\/\//i.test(rawPath)) return rawPath;
+  const cleanPath = rawPath.replace(/^\/+/, "");
+  const base = resolveAppBaseUrl();
+  if (!cleanPath.startsWith("#") && /\.html?$/i.test(base)) {
+    return `${base.replace(/[^/]+\.html?$/i, "")}${cleanPath}`;
+  }
+  return `${base}${cleanPath}`;
+}
+
 export default function DoctorSharePanel({
   selectedMember,
   isRealAuth = false,
   privacyConsent = false,
+  onGrantConsent,
   onAddReport,
+  onReplaceReport,
 }) {
   const reports = Array.isArray(selectedMember?.reports) ? selectedMember.reports : [];
 
@@ -64,6 +110,13 @@ export default function DoctorSharePanel({
   const [repDate, setRepDate] = useState(todayDateString());
   const [repSummary, setRepSummary] = useState("");
   const [repRawText, setRepRawText] = useState("");
+  const [repFile, setRepFile] = useState(null);
+  const [repSaving, setRepSaving] = useState(false);
+
+  // Attach original file to an existing legacy (text-only) report
+  const attachInputRef = useRef(null);
+  const attachTargetRef = useRef(null);
+  const [attachingReportId, setAttachingReportId] = useState(null);
 
   useEffect(() => {
     setSelectedIds([]);
@@ -107,13 +160,55 @@ export default function DoctorSharePanel({
     );
   };
 
-  const handleSaveManualReport = (e) => {
+  const handleSaveManualReport = async (e) => {
     e.preventDefault();
     if (!selectedMember?.id || !repTitle.trim()) return;
     if (!privacyConsent) {
       setErrorMsg("Grant health data storage consent before adding a report.");
       return;
     }
+    if (!isRealAuth && repFile) {
+      setErrorMsg("Sign in with Google or Email to upload and share original files.");
+      return;
+    }
+
+    if (isRealAuth) {
+      setRepSaving(true);
+      setErrorMsg("");
+      try {
+        const fd = new FormData();
+        fd.append("member_id", selectedMember.id);
+        fd.append("record_type", normalizeVaultRecordType(repType));
+        fd.append("title", repTitle.trim().slice(0, 200));
+        fd.append("record_date", repDate || todayDateString());
+        if (repSummary.trim()) fd.append("summary", repSummary.trim().slice(0, 2000));
+        if (repRawText.trim()) fd.append("ocr_raw_text", repRawText.trim().slice(0, 12000));
+        fd.append("source_tag", repFile ? "Patient Upload" : "Patient Entry");
+        if (repType === "discharge_summary") {
+          fd.append("notes", "Discharge Summary");
+        }
+        if (repFile) fd.append("file", repFile);
+        const res = await apiFetch("/api/records", {
+          method: "POST",
+          requireAuth: true,
+          body: fd,
+        });
+        const newRep = mapVaultRecordToReport(res.data);
+        onAddReport?.(selectedMember.id, newRep);
+        setSelectedIds((prev) => [...prev, newRep.id]);
+        setRepTitle("");
+        setRepSummary("");
+        setRepRawText("");
+        setRepFile(null);
+        setShowAddReport(false);
+      } catch (err) {
+        setErrorMsg(err.message || "Failed to save report to document vault.");
+      } finally {
+        setRepSaving(false);
+      }
+      return;
+    }
+
     const newRep = {
       id: makeId("rep"),
       title: repTitle.trim(),
@@ -122,14 +217,77 @@ export default function DoctorSharePanel({
       summary: repSummary.trim() || null,
       rawText: repRawText.trim() || null,
       source: "Patient Entry",
+      hasFile: false,
     };
     onAddReport?.(selectedMember.id, newRep);
     setSelectedIds((prev) => [...prev, newRep.id]);
     setRepTitle("");
     setRepSummary("");
     setRepRawText("");
+    setRepFile(null);
     setShowAddReport(false);
     setErrorMsg("");
+  };
+
+  const handleAttachFileClick = (rep) => {
+    setErrorMsg("");
+    if (!isRealAuth) {
+      setErrorMsg("Sign in with Google or Email to attach original files.");
+      return;
+    }
+    if (!privacyConsent) {
+      setErrorMsg("Grant health data storage consent before attaching a file.");
+      return;
+    }
+    attachTargetRef.current = rep;
+    if (attachInputRef.current) {
+      attachInputRef.current.value = "";
+      attachInputRef.current.click();
+    }
+  };
+
+  const handleAttachFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    const target = attachTargetRef.current;
+    attachTargetRef.current = null;
+    if (!file || !target || !selectedMember?.id) return;
+
+    setAttachingReportId(target.id);
+    setErrorMsg("");
+    try {
+      const fd = new FormData();
+      fd.append("member_id", selectedMember.id);
+      fd.append("record_type", normalizeVaultRecordType(target.type));
+      fd.append("title", String(target.title || file.name || "Medical Report").slice(0, 200));
+      fd.append("record_date", target.date || todayDateString());
+      if (target.summary) fd.append("summary", String(target.summary).slice(0, 2000));
+      if (target.rawText) fd.append("ocr_raw_text", String(target.rawText).slice(0, 12000));
+      fd.append("source_tag", String(target.source || "Patient Upload").slice(0, 120));
+      if (target.type === "discharge_summary") {
+        fd.append("notes", "Discharge Summary");
+      }
+      fd.append("file", file);
+      const res = await apiFetch("/api/records", {
+        method: "POST",
+        requireAuth: true,
+        body: fd,
+      });
+      const updatedRep = mapVaultRecordToReport(res.data);
+      if (onReplaceReport) {
+        onReplaceReport(selectedMember.id, target.id, updatedRep);
+      } else {
+        onAddReport?.(selectedMember.id, updatedRep);
+      }
+      setSelectedIds((prev) =>
+        prev.includes(target.id)
+          ? prev.map((id) => (id === target.id ? updatedRep.id : id))
+          : [...prev, updatedRep.id]
+      );
+    } catch (err) {
+      setErrorMsg(err.message || "Failed to attach original file.");
+    } finally {
+      setAttachingReportId(null);
+    }
   };
 
   const handleCreateShare = async () => {
@@ -164,6 +322,7 @@ export default function DoctorSharePanel({
           summary: r.summary ? String(r.summary).slice(0, 1500) : null,
           source: r.source ? String(r.source).slice(0, 120) : null,
           raw_text: r.rawText ? String(r.rawText).slice(0, 6000) : null,
+          vault_record_id: r.vaultRecordId ? String(r.vaultRecordId) : null,
         })),
       };
       const res = await apiFetch("/api/shares", {
@@ -173,7 +332,7 @@ export default function DoctorSharePanel({
         body: JSON.stringify(payload),
       });
       const data = res.data;
-      const shareUrl = `${window.location.origin}/${data.share_path}`;
+      const shareUrl = buildShareUrl(data.share_path);
       // Generate QR strictly client-side (never sends the secret token to an external QR API)
       const dataUrl = await QRCode.toDataURL(shareUrl, {
         width: 220,
@@ -316,9 +475,25 @@ export default function DoctorSharePanel({
                 placeholder="Paste additional notes or report lines (only included if you select this report)"
               />
             </label>
+            <label className="field span-all" htmlFor="share-rep-file">
+              Attach Original File (optional · PNG, JPG, WebP, or PDF, max 5 MB)
+              <input
+                id="share-rep-file"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,application/pdf"
+                onChange={(e) => setRepFile(e.target.files?.[0] || null)}
+              />
+              {repFile && (
+                <span className="muted" style={{ fontSize: "0.75rem" }}>
+                  Selected: {repFile.name} ({formatFileSize(repFile.size)})
+                </span>
+              )}
+            </label>
           </div>
           <div className="actions">
-            <button type="submit" className="btn btn-primary btn-sm">Save &amp; Select Report</button>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={repSaving}>
+              {repSaving ? "Saving…" : "Save & Select Report"}
+            </button>
           </div>
         </form>
       )}
@@ -348,6 +523,13 @@ export default function DoctorSharePanel({
             )}
           </div>
 
+          <input
+            ref={attachInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,application/pdf"
+            style={{ display: "none" }}
+            onChange={handleAttachFileChange}
+          />
           {reports.length === 0 ? (
             <p className="muted" style={{ fontSize: "0.84rem", margin: "8px 0" }}>
               No reports stored for {selectedMember.name.split(" ")[0]} yet. Scan one in <strong>Upload &amp; Meds</strong> or click <strong>+ Add Report Note</strong> above.
@@ -356,6 +538,7 @@ export default function DoctorSharePanel({
             <div className="share-report-picker">
               {reports.map((rep) => {
                 const checked = selectedIds.includes(rep.id);
+                const isAttaching = attachingReportId === rep.id;
                 return (
                   <label
                     key={rep.id}
@@ -372,6 +555,33 @@ export default function DoctorSharePanel({
                       <div style={{ fontWeight: 600, fontSize: "0.86rem" }}>{rep.title}</div>
                       <div className="muted" style={{ fontSize: "0.76rem" }}>
                         {rep.date || "—"} · {humanizeLabel(rep.type)}
+                      </div>
+                      <div className="inline-meta" style={{ marginTop: 4 }}>
+                        {rep.hasFile ? (
+                          <span className="badge badge-ok">
+                            {fileTypeLabel(rep.mimeType, rep.originalFilename)} ·{" "}
+                            {rep.originalFilename || "Original file"}
+                            {rep.fileSizeBytes ? ` (${formatFileSize(rep.fileSizeBytes)})` : ""}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="badge badge-warn">Text only</span>
+                            {isRealAuth && (
+                              <button
+                                type="button"
+                                className="inline-link-btn"
+                                disabled={isAttaching}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  handleAttachFileClick(rep);
+                                }}
+                              >
+                                {isAttaching ? "Uploading…" : "Attach Original File"}
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                     </div>
                   </label>
@@ -426,6 +636,17 @@ export default function DoctorSharePanel({
             </label>
           </div>
 
+          {(() => {
+            const textOnlyCount = reports.filter(
+              (r) => selectedIds.includes(r.id) && !r.hasFile
+            ).length;
+            return textOnlyCount > 0 ? (
+              <div className="alert alert-warn" style={{ fontSize: "0.76rem", marginTop: 10, marginBottom: 0 }}>
+                {textOnlyCount} selected {textOnlyCount === 1 ? "report is" : "reports are"} text-only. Use <strong>Attach Original File</strong> above so the doctor can preview and download the exact image/PDF.
+              </div>
+            ) : null;
+          })()}
+
           <div className="actions">
             <button
               type="button"
@@ -437,9 +658,21 @@ export default function DoctorSharePanel({
             </button>
           </div>
           {!privacyConsent && (
-            <p className="muted" style={{ fontSize: "0.78rem", margin: "6px 0 0" }}>
-              Storage consent is required before generating a share link.
-            </p>
+            <div className="muted" style={{ fontSize: "0.78rem", margin: "6px 0 0", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span>Storage consent is required before generating a share link.</span>
+              {onGrantConsent && (
+                <button
+                  type="button"
+                  className="inline-link-btn"
+                  onClick={() => {
+                    setErrorMsg("");
+                    onGrantConsent();
+                  }}
+                >
+                  Grant Consent Now
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -544,8 +777,11 @@ export default function DoctorSharePanel({
                     </div>
                   </div>
                   <div className="muted" style={{ fontSize: "0.78rem", marginTop: 2 }}>
-                    {s.record_count} {s.record_count === 1 ? "report" : "reports"}:{" "}
-                    {s.record_titles.join(", ")}
+                    {s.record_count} {s.record_count === 1 ? "report" : "reports"}
+                    {s.file_count > 0
+                      ? ` (${s.file_count} exact ${s.file_count === 1 ? "file" : "files"})`
+                      : ""}
+                    : {s.record_titles.join(", ")}
                     {s.include_basic_profile ? " · + basic profile" : ""}
                   </div>
                   <div className="muted" style={{ fontSize: "0.76rem", marginTop: 2 }}>

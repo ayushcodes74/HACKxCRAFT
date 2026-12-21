@@ -274,8 +274,11 @@ class PostgresUserDataRepository(UserDataRepository):
                 created = conn.execute(
                     text(
                         """
-                        INSERT INTO users (google_sub, name, email, avatar_url, preferred_lang, privacy_consent_accepted)
-                        VALUES (:google_sub, :name, :email, :avatar_url, 'en', FALSE)
+                        INSERT INTO users (
+                            google_sub, name, email, avatar_url, preferred_lang,
+                            privacy_consent_accepted, consent_timestamp
+                        )
+                        VALUES (:google_sub, :name, :email, :avatar_url, 'en', TRUE, NOW())
                         RETURNING user_id, google_sub, name, email, avatar_url,
                                   preferred_lang, privacy_consent_accepted, consent_timestamp, created_at
                         """

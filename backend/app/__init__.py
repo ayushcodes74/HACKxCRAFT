@@ -1,1 +1,1 @@
-"""ArogyaNav Backend Module 1: Facility Discovery APIs."""
+"""Arogya Backend Module 1: Facility Discovery APIs."""

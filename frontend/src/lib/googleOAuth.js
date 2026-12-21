@@ -8,7 +8,7 @@
  * cryptographic signature verification in FastAPI.
  */
 
-const GOOGLE_TOKEN_STORAGE_KEY = "arogyanav_google_id_token";
+const GOOGLE_TOKEN_STORAGE_KEY = "arogya_google_id_token";
 const GSI_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
 
 export const googleClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
@@ -65,7 +65,7 @@ export function decodeJwtPayloadForDisplay(token) {
   }
 }
 
-export function isJwtExpiredForDisplay(token) {
+function isJwtExpiredForDisplay(token) {
   const payload = decodeJwtPayloadForDisplay(token);
   if (!payload || typeof payload.exp !== "number") return false;
   return Date.now() >= payload.exp * 1000 - 10_000;

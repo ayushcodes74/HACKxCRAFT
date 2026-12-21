@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import io
 from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.repositories.records_demo_repository import InMemoryDemoHealthRecordRepository
+from app.repositories.records_provider import get_health_record_repository
 from app.repositories.shares_demo_repository import InMemoryDemoShareRepository
 from app.repositories.shares_provider import get_share_repository
 from app.repositories.user_data_demo_repository import InMemoryDemoUserDataRepository
@@ -38,6 +41,7 @@ def _make_client(*, rate_limit_enabled: bool = False):
     reset_rate_limiter()
     user_repo = InMemoryDemoUserDataRepository()
     share_repo = InMemoryDemoShareRepository()
+    record_repo = InMemoryDemoHealthRecordRepository(user_repo)
     settings = Settings(
         app_env="test",
         repository_backend="demo",
@@ -49,6 +53,7 @@ def _make_client(*, rate_limit_enabled: bool = False):
     app = create_app(settings=settings)
     app.dependency_overrides[get_user_data_repository] = lambda: user_repo
     app.dependency_overrides[get_share_repository] = lambda: share_repo
+    app.dependency_overrides[get_health_record_repository] = lambda: record_repo
     app.dependency_overrides[get_token_verifier] = lambda: _MultiUserFakeVerifier()
     return TestClient(app), user_repo, share_repo
 
@@ -308,3 +313,189 @@ def test_validation_invalid_token_and_rate_limit() -> None:
     limited = client.get(f"/api/shares/public/{bad_tok}")
     assert limited.status_code == 429
     assert limited.json()["error"]["code"] == "rate_limited"
+
+
+def _make_png_bytes() -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    img = Image.new("RGB", (8, 8), color=(4, 59, 39))
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_pdf_bytes() -> bytes:
+    return (
+        b"%PDF-1.4\n"
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n"
+        b"xref\n0 4\n0000000000 65535 f \n"
+        b"0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n"
+        b"trailer << /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF\n"
+    )
+
+
+def test_share_serves_exact_original_files_with_security_and_isolation() -> None:
+    client, _, share_repo = _make_client()
+    mem_a = _seed_user_and_member(client, "token-a", consent=True)
+    mem_b = _seed_user_and_member(client, "token-b", consent=True)
+    mem_a2 = client.post(
+        "/api/family/members",
+        headers=_auth("token-a"),
+        json={"name": "Second Member", "relation": "Spouse"},
+    ).json()["data"]["member_id"]
+
+    png_bytes = _make_png_bytes()
+    pdf_bytes = _make_pdf_bytes()
+
+    # Upload an exact PNG image and PDF document to User A's vault.
+    up_png = client.post(
+        "/api/records",
+        headers=_auth("token-a"),
+        data={"member_id": mem_a, "record_type": "prescription", "title": "16.png"},
+        files={"file": ("16.png", png_bytes, "image/png")},
+    )
+    assert up_png.status_code == 201
+    png_rec = up_png.json()["data"]
+    assert png_rec["has_file"] is True
+
+    up_pdf = client.post(
+        "/api/records",
+        headers=_auth("token-a"),
+        data={"member_id": mem_a, "record_type": "lab_report", "title": "Blood Panel"},
+        files={"file": ("blood_panel.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert up_pdf.status_code == 201
+    pdf_rec = up_pdf.json()["data"]
+
+    # Unselected record in same member's vault must never be accessible via this share.
+    up_unselected = client.post(
+        "/api/records",
+        headers=_auth("token-a"),
+        data={"member_id": mem_a, "record_type": "bill", "title": "Private Bill"},
+        files={"file": ("private_bill.png", png_bytes, "image/png")},
+    )
+    assert up_unselected.status_code == 201
+    unselected_rec = up_unselected.json()["data"]
+
+    # IDOR: User B cannot attach User A's vault record, nor can User A mix members.
+    assert client.post(
+        "/api/shares",
+        headers=_auth("token-b"),
+        json={
+            "member_id": mem_b,
+            "expires_in_minutes": 60,
+            "records": [
+                {
+                    "id": png_rec["record_id"],
+                    "title": "Stolen",
+                    "type": "prescription",
+                    "vault_record_id": png_rec["record_id"],
+                }
+            ],
+        },
+    ).status_code == 404
+    assert client.post(
+        "/api/shares",
+        headers=_auth("token-a"),
+        json={
+            "member_id": mem_a2,
+            "expires_in_minutes": 60,
+            "records": [
+                {
+                    "id": png_rec["record_id"],
+                    "title": "Wrong Member",
+                    "type": "prescription",
+                    "vault_record_id": png_rec["record_id"],
+                }
+            ],
+        },
+    ).status_code == 404
+
+    # Create share referencing both exact vaulted files.
+    created_res = client.post(
+        "/api/shares",
+        headers=_auth("token-a"),
+        json={
+            "member_id": mem_a,
+            "expires_in_minutes": 60,
+            "records": [
+                {
+                    "id": png_rec["record_id"],
+                    "title": "16.png",
+                    "type": "prescription",
+                    "vault_record_id": png_rec["record_id"],
+                },
+                {
+                    "id": pdf_rec["record_id"],
+                    "title": "Blood Panel",
+                    "type": "lab_report",
+                    "vault_record_id": pdf_rec["record_id"],
+                },
+            ],
+        },
+    )
+    assert created_res.status_code == 201
+    created = created_res.json()["data"]
+    assert created["file_count"] == 2
+    token = created["share_token"]
+    share_id = created["share_id"]
+
+    # Doctor opens metadata once.
+    pub = client.get(f"/api/shares/public/{token}")
+    assert pub.status_code == 200
+    recs = pub.json()["data"]["records"]
+    assert len(recs) == 2
+    assert recs[0]["has_file"] is True
+    assert recs[0]["original_filename"] == "16.png"
+    assert recs[0]["mime_type"] == "image/png"
+    assert recs[0]["file_size_bytes"] == len(png_bytes)
+    assert recs[0]["file_sha256"] == hashlib.sha256(png_bytes).hexdigest()
+    assert recs[0]["file_url"] == f"/api/shares/public/{token}/records/{png_rec['record_id']}/file"
+    assert recs[1]["file_url"] == f"/api/shares/public/{token}/records/{pdf_rec['record_id']}/file"
+
+    # Inline PNG preview returns exact original bytes & safe same-origin framing header.
+    img_res = client.get(recs[0]["file_url"])
+    assert img_res.status_code == 200
+    assert img_res.content == png_bytes
+    assert img_res.headers.get("content-type") == "image/png"
+    assert 'inline; filename="16.png"' in img_res.headers.get("content-disposition", "")
+    assert img_res.headers.get("x-frame-options") == "SAMEORIGIN"
+    assert "frame-ancestors 'self'" in img_res.headers.get("content-security-policy", "")
+    assert "no-store" in img_res.headers.get("cache-control", "")
+    assert img_res.headers.get("referrer-policy") == "no-referrer"
+    assert img_res.headers.get("x-content-type-options") == "nosniff"
+
+    # Download PDF sets attachment + X-Frame-Options: DENY and streams exact PDF bytes.
+    pdf_dl = client.get(f"{recs[1]['file_url']}?download=true")
+    assert pdf_dl.status_code == 200
+    assert pdf_dl.content == pdf_bytes
+    assert pdf_dl.headers.get("content-type") == "application/pdf"
+    assert 'attachment; filename="blood_panel.pdf"' in pdf_dl.headers.get("content-disposition", "")
+    assert pdf_dl.headers.get("x-frame-options") == "DENY"
+
+    # Loading files must not inflate the patient's view count (still 1 visit).
+    logs = client.get(f"/api/shares/{share_id}/access-logs", headers=_auth("token-a")).json()["data"]
+    assert len(logs) == 1
+
+    # Unselected record ID is rejected even with valid share token.
+    assert client.get(
+        f"/api/shares/public/{token}/records/{unselected_rec['record_id']}/file"
+    ).status_code == 404
+
+    # Deleting the original file from the vault immediately stops doctor downloads.
+    assert client.delete(
+        f"/api/records/{pdf_rec['record_id']}", headers=_auth("token-a")
+    ).status_code == 200
+    assert client.get(recs[1]["file_url"]).status_code == 404
+
+    # Expiry blocks remaining file immediately with 410.
+    share_repo._shares[share_id]["expires_at"] = datetime.now(timezone.utc) - timedelta(seconds=5)
+    assert client.get(recs[0]["file_url"]).status_code == 410
+
+    # Revoking blocks remaining file with 410 share_revoked.
+    client.post(f"/api/shares/{share_id}/revoke", headers=_auth("token-a"))
+    rev_res = client.get(recs[0]["file_url"])
+    assert rev_res.status_code == 410
+    assert rev_res.json()["error"]["code"] == "share_revoked"

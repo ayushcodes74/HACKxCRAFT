@@ -1,4 +1,4 @@
-# ArogyaNav Backend — Module 1: Facility Discovery APIs
+# Arogya Backend — Module 1: Facility Discovery APIs
 
 Read-only FastAPI service for discovering hospitals, doctors, diagnostic labs, and lab test prices.
 

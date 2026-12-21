@@ -23,8 +23,8 @@ from app.services.auth import (
     get_token_verifier,
 )
 
-TEST_CLIENT_ID = "test-arogyanav-client.apps.googleusercontent.com"
-TEST_FIREBASE_PROJECT_ID = "arogyanav-test-project"
+TEST_CLIENT_ID = "test-arogya-client.apps.googleusercontent.com"
+TEST_FIREBASE_PROJECT_ID = "arogya-test-project"
 
 
 def _make_unsigned_jwt(payload: dict[str, Any]) -> str:

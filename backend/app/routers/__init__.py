@@ -1,1 +1,1 @@
-"""API routers for ArogyaNav Backend Module 1."""
+"""API routers for Arogya Backend Module 1."""

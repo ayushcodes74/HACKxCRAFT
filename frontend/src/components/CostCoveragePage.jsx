@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { apiFetch, buildMapsUrl, formatInr, humanizeLabel, humanizeReasonText, sanitizeTelHref } from "../api/client";
+import { getHospitalImage } from "../state/healthStore";
+
+const CMP_SORT_LABELS = {
+  lowest_net_cost: "Lowest Out-of-Pocket",
+  lowest_gross_cost: "Lowest Gross Cost",
+  best_facilities: "Most Features & Rating",
+  nearest: "Nearest Distance",
+};
 
 const SPECIALTIES = [
   "Orthopedics",
@@ -38,7 +46,7 @@ export default function CostCoveragePage({ coords, selectedMember, onAddCostPlan
 
   // Side-by-side hospital comparison with single/multiple policies
   const [cmpSpecialty, setCmpSpecialty] = useState("Orthopedics");
-  const [cmpTxType, setCmpTxType] = useState("surgery");
+  const [cmpTxType, setCmpTxType] = useState("opd");
   const [cmpRoom, setCmpRoom] = useState("semi_private");
   const [cmpPref, setCmpPref] = useState("lowest_net_cost");
   const [cmpPolicies, setCmpPolicies] = useState(["pmjay_demo"]);
@@ -345,79 +353,184 @@ export default function CostCoveragePage({ coords, selectedMember, onAddCostPlan
           <p className="muted" style={{ marginTop: 14 }}>Comparing hospitals &amp; recalculating policies…</p>
         ) : cmpResult?.hospitals?.length > 0 ? (
           <>
-            <p className="mobile-scroll-hint" style={{ marginTop: 12 }}>
-              Swipe table horizontally to compare features, policy deductions &amp; net cost →
-            </p>
-            <div className="table-wrap" style={{ marginTop: 12 }}>
-              <table className="compare-table">
-                <thead>
-                  <tr>
-                    <th>Hospital &amp; Features</th>
-                    <th>Gross Cost Plan</th>
-                    <th>After Applied Policies ({cmpPolicies.length})</th>
-                    <th>Est. Out-of-Pocket</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {cmpResult.hospitals.map((h) => {
-                    const tel = sanitizeTelHref(h.phone);
-                    const maps = h.maps_url || buildMapsUrl(h.latitude, h.longitude);
-                    return (
-                      <tr key={h.hospital_id}>
-                        <td style={{ minWidth: 230 }}>
-                          <div className="inline-meta" style={{ marginTop: 0 }}>
-                            <strong>{h.name}</strong>
+            <div className="cmp-results-bar">
+              <span>
+                <strong>{cmpResult.hospitals.length}</strong>{" "}
+                {cmpResult.hospitals.length === 1 ? "hospital" : "hospitals"} compared
+                {cmpPolicies.length > 0
+                  ? ` · ${cmpPolicies.length} ${cmpPolicies.length === 1 ? "policy" : "policies"} applied`
+                  : " · no policy applied"}
+              </span>
+              <span className="muted">
+                Sorted by {CMP_SORT_LABELS[cmpPref] || humanizeLabel(cmpPref)}
+              </span>
+            </div>
+
+            <div className="cmp-cards-list">
+              {cmpResult.hospitals.map((h, idx) => {
+                const tel = sanitizeTelHref(h.phone);
+                const maps = h.maps_url || buildMapsUrl(h.latitude, h.longitude);
+                const facilities = Array.isArray(h.facilities) ? h.facilities : [];
+                const visibleFacilities = facilities.slice(0, 4);
+                const extraFacilities = facilities.length - visibleFacilities.length;
+                const appliedPolicies = Array.isArray(h.applied_policies) ? h.applied_policies : [];
+                const isTopPick = idx === 0;
+                const isAdded = savedCompareId === h.hospital_id;
+
+                return (
+                  <article
+                    key={h.hospital_id}
+                    className={`cmp-card ${isTopPick ? "cmp-card-top" : ""}`}
+                  >
+                    <div className="cmp-card-media">
+                      <img
+                        src={getHospitalImage(h)}
+                        alt={`${h.name} illustrative facility photo`}
+                        loading="lazy"
+                      />
+                      <div className="cmp-media-top">
+                        <span className="badge badge-solid">{humanizeLabel(h.category)}</span>
+                        {h.rating != null && (
+                          <span className="rating-pill cmp-media-rating" title="Illustrative rating">
+                            ★ {Number(h.rating).toFixed(1)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="cmp-media-bottom">
+                        {isTopPick && (
+                          <span className="cmp-rank-pill">
+                            {cmpPref === "lowest_net_cost"
+                              ? "#1 Lowest OOP"
+                              : cmpPref === "lowest_gross_cost"
+                              ? "#1 Lowest Gross"
+                              : cmpPref === "nearest"
+                              ? "#1 Nearest"
+                              : "#1 Top Rated"}
+                          </span>
+                        )}
+                        {h.distance_km != null && (
+                          <span className="hosp-distance-pill cmp-media-dist">
+                            {h.distance_km} km
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="cmp-card-body">
+                      <div className="cmp-card-header">
+                        <div className="cmp-card-heading">
+                          <h3 className="cmp-card-title">{h.name}</h3>
+                          <div className="cmp-status-badges">
+                            {h.emergency_available && (
+                              <span className="badge badge-err">24×7 ER</span>
+                            )}
+                            {h.abdm_enabled && (
+                              <span className="badge badge-ok">ABDM</span>
+                            )}
                           </div>
-                          <div className="inline-meta" style={{ marginTop: 4 }}>
-                            <span className="badge badge-solid">{humanizeLabel(h.category)}</span>
-                            {h.rating != null && <span className="badge badge-warn">★ {Number(h.rating).toFixed(1)}</span>}
-                            {h.distance_km != null && <span className="badge">{h.distance_km} km</span>}
-                            {h.emergency_available && <span className="badge badge-err">24×7 ER</span>}
-                            {h.abdm_enabled && <span className="badge badge-ok">ABDM</span>}
-                          </div>
-                          {(h.facilities || []).length > 0 && (
-                            <div className="chip-list" style={{ marginTop: 6 }}>
-                              {h.facilities.slice(0, 5).map((f) => (
+                        </div>
+
+                        <div className="cmp-card-actions">
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${isAdded ? "btn-lime" : "btn-primary"}`}
+                            onClick={() => {
+                              const ok = onAddCostPlan({
+                                hospitalId: h.hospital_id,
+                                hospitalName: h.name,
+                                treatmentName: `${cmpSpecialty} (${humanizeLabel(cmpTxType)})`,
+                                specialty: cmpSpecialty,
+                                roomCategory: cmpTxType === "opd" || cmpTxType === "consultation" ? "opd" : cmpRoom,
+                                baseCostInr: h.breakdown?.base_treatment_inr || h.net_expected_inr,
+                                diagnosticsCostInr: h.breakdown?.diagnostics_inr || 0,
+                                medicinesCostInr: h.breakdown?.medicines_inr || 0,
+                                followupCostInr: h.breakdown?.followup_inr || 0,
+                                savingsInr: h.total_covered_inr || 0,
+                              });
+                              if (ok === false) return;
+                              setSavedCompareId(h.hospital_id);
+                              setTimeout(() => setSavedCompareId(null), 2200);
+                            }}
+                          >
+                            {isAdded ? "✓ Added" : "+ Add to Plan"}
+                          </button>
+                          {maps && (
+                            <a
+                              className="btn btn-secondary btn-sm cmp-action-link"
+                              href={maps}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              Map ↗
+                            </a>
+                          )}
+                          {tel && (
+                            <a className="btn btn-secondary btn-sm cmp-action-link" href={tel}>
+                              Call
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      {(facilities.length > 0 || (h.room_tiers || []).length > 0 || (h.cashless_schemes || []).length > 0) && (
+                        <div className="cmp-card-meta">
+                          {visibleFacilities.length > 0 && (
+                            <div className="cmp-facility-chips">
+                              {visibleFacilities.map((f) => (
                                 <span className="badge badge-soft" key={f}>{f}</span>
                               ))}
-                              {h.facilities.length > 5 && <span className="badge">+{h.facilities.length - 5}</span>}
+                              {extraFacilities > 0 && (
+                                <span className="badge" title={facilities.slice(4).join(", ")}>
+                                  +{extraFacilities}
+                                </span>
+                              )}
                             </div>
                           )}
-                          {(h.room_tiers || []).length > 0 && (
-                            <div className="muted" style={{ fontSize: "0.75rem", marginTop: 4 }}>
-                              Rooms: {h.room_tiers.join(", ")}
-                            </div>
-                          )}
-                          {(h.cashless_schemes || []).length > 0 && (
-                            <div className="muted" style={{ fontSize: "0.74rem", marginTop: 2 }}>
-                              Cashless: {h.cashless_schemes.join(", ")}
-                            </div>
-                          )}
-                        </td>
-                        <td className="nowrap">
-                          <strong>{formatInr(h.gross_expected_inr)}</strong>
-                          <div className="compare-gross-sub">
+                          <div className="cmp-meta-lines">
+                            {(h.room_tiers || []).length > 0 && (
+                              <span>
+                                <strong>Rooms:</strong> {h.room_tiers.join(", ")}
+                              </span>
+                            )}
+                            {(h.cashless_schemes || []).length > 0 && (
+                              <span>
+                                <strong>Cashless:</strong> {h.cashless_schemes.join(", ")}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="cmp-cost-grid">
+                        <div className="cmp-cost-box">
+                          <span className="cmp-cost-label">Gross Cost Plan</span>
+                          <div className="cmp-cost-value">{formatInr(h.gross_expected_inr)}</div>
+                          <div className="cmp-cost-range">
                             Range {formatInr(h.gross_low_inr)} – {formatInr(h.gross_high_inr)}
                           </div>
                           {h.breakdown && (
-                            <div className="compare-gross-sub">
-                              Base {formatInr(h.breakdown.base_treatment_inr)} · Diag {formatInr(h.breakdown.diagnostics_inr)}
-                              <br />
-                              Meds {formatInr(h.breakdown.medicines_inr)} · F/U {formatInr(h.breakdown.followup_inr)}
+                            <div className="cmp-breakdown-grid">
+                              <div><span>Base</span><strong>{formatInr(h.breakdown.base_treatment_inr)}</strong></div>
+                              <div><span>Diag</span><strong>{formatInr(h.breakdown.diagnostics_inr)}</strong></div>
+                              <div><span>Meds</span><strong>{formatInr(h.breakdown.medicines_inr)}</strong></div>
+                              <div><span>F/U</span><strong>{formatInr(h.breakdown.followup_inr)}</strong></div>
                             </div>
                           )}
-                        </td>
-                        <td style={{ minWidth: 220 }}>
-                          {(!h.applied_policies || h.applied_policies.length === 0) ? (
-                            <span className="muted" style={{ fontSize: "0.8rem" }}>
-                              No policy selected (full gross bill)
-                            </span>
+                        </div>
+
+                        <div className="cmp-cost-box cmp-cost-policies">
+                          <span className="cmp-cost-label">
+                            Applied Policies ({cmpPolicies.length})
+                          </span>
+                          {appliedPolicies.length === 0 ? (
+                            <p className="cmp-empty-policy">
+                              No policy selected — full estimated gross bill applies.
+                            </p>
                           ) : (
-                            <div className="compare-waterfall">
-                              {h.applied_policies.map((ap) => (
-                                <div className="compare-wf-row" key={ap.plan_id}>
-                                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                            <div className="cmp-wf-list">
+                              {appliedPolicies.map((ap) => (
+                                <div className="cmp-wf-item" key={ap.plan_id}>
+                                  <div className="cmp-wf-top">
                                     <strong>{ap.plan_name.replace(" (Demo)", "")}</strong>
                                     <span
                                       className={`badge ${
@@ -435,9 +548,9 @@ export default function CostCoveragePage({ coords, selectedMember, onAddCostPlan
                                         : "₹0"}
                                     </span>
                                   </div>
-                                  <div className="muted" style={{ fontSize: "0.72rem" }}>{humanizeReasonText(ap.reason)}</div>
+                                  <p className="cmp-wf-reason">{humanizeReasonText(ap.reason)}</p>
                                   {ap.room_warning && (
-                                    <div style={{ fontSize: "0.72rem", color: "#92400e", fontWeight: 600 }}>
+                                    <div className="cmp-room-warn">
                                       ⚠ {humanizeReasonText(ap.room_warning)}
                                     </div>
                                   )}
@@ -445,64 +558,29 @@ export default function CostCoveragePage({ coords, selectedMember, onAddCostPlan
                               ))}
                             </div>
                           )}
-                        </td>
-                        <td className="nowrap">
-                          <div className="compare-oop-value">{formatInr(h.net_expected_inr)}</div>
+                        </div>
+
+                        <div className="cmp-cost-box cmp-cost-oop">
+                          <span className="cmp-cost-label">Est. Out-of-Pocket</span>
+                          <div className="cmp-oop-hero">{formatInr(h.net_expected_inr)}</div>
                           {h.total_covered_inr > 0 ? (
-                            <span className="badge badge-ok">
+                            <span className="badge badge-ok cmp-oop-badge">
                               Covers {formatInr(h.total_covered_inr)} ({h.coverage_percent}%)
                             </span>
                           ) : (
-                            <span className="muted" style={{ fontSize: "0.75rem" }}>No deduction</span>
+                            <span className="muted" style={{ fontSize: "0.76rem" }}>
+                              No deduction applied
+                            </span>
                           )}
-                          <div className="compare-gross-sub">
+                          <div className="cmp-cost-range" style={{ marginTop: 6 }}>
                             Range {formatInr(h.net_low_inr)} – {formatInr(h.net_high_inr)}
                           </div>
-                        </td>
-                        <td className="nowrap">
-                          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              onClick={() => {
-                                const ok = onAddCostPlan({
-                                  hospitalId: h.hospital_id,
-                                  hospitalName: h.name,
-                                  treatmentName: `${cmpSpecialty} (${humanizeLabel(cmpTxType)})`,
-                                  specialty: cmpSpecialty,
-                                  roomCategory: cmpTxType === "opd" || cmpTxType === "consultation" ? "opd" : cmpRoom,
-                                  baseCostInr: h.breakdown?.base_treatment_inr || h.net_expected_inr,
-                                  diagnosticsCostInr: h.breakdown?.diagnostics_inr || 0,
-                                  medicinesCostInr: h.breakdown?.medicines_inr || 0,
-                                  followupCostInr: h.breakdown?.followup_inr || 0,
-                                  savingsInr: h.total_covered_inr || 0,
-                                });
-                                if (ok === false) return;
-                                setSavedCompareId(h.hospital_id);
-                                setTimeout(() => setSavedCompareId(null), 2200);
-                              }}
-                            >
-                              {savedCompareId === h.hospital_id ? "✓ Added" : "+ Add to Plan"}
-                            </button>
-                            <div className="meta-links" style={{ marginTop: 0 }}>
-                              {maps && (
-                                <a className="map-link" href={maps} target="_blank" rel="noreferrer">
-                                  Map ↗
-                                </a>
-                              )}
-                              {tel && (
-                                <a className="contact-link" href={tel}>
-                                  Call
-                                </a>
-                              )}
-                            </div>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
             <p className="disclaimer">{cmpResult.disclaimer}</p>
           </>

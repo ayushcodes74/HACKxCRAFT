@@ -1,4 +1,4 @@
-"""Environment-driven configuration for ArogyaNav Facility Discovery API."""
+"""Environment-driven configuration for Arogya Facility Discovery API."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ try:
 
     load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 except ImportError:  # pragma: no cover
-    logging.getLogger("arogyanav").debug(
+    logging.getLogger("arogya").debug(
         "python-dotenv not installed; relying on process environment."
     )
 
@@ -35,7 +35,7 @@ class Settings:
     """Application settings loaded from environment variables."""
 
     app_name: str = field(
-        default_factory=lambda: os.getenv("APP_NAME", "ArogyaNav Facility Discovery API")
+        default_factory=lambda: os.getenv("APP_NAME", "Arogya Facility Discovery API")
     )
     app_env: str = field(default_factory=lambda: os.getenv("APP_ENV", "development"))
     app_version: str = field(default_factory=lambda: os.getenv("APP_VERSION", "0.1.0"))

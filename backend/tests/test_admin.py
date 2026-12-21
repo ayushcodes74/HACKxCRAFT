@@ -20,7 +20,7 @@ from app.services.auth import (
 )
 
 TEST_CLIENT_ID = "test-admin-client.apps.googleusercontent.com"
-TEST_FIREBASE_PROJECT_ID = "arogyanav-admin-test"
+TEST_FIREBASE_PROJECT_ID = "arogya-admin-test"
 
 
 class _FakeAdminVerifier(TokenVerifier):

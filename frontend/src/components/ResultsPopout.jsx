@@ -462,18 +462,29 @@ export default function ResultsPopout({
   );
 
   // Filter map pins strictly to what the user needs for this query (unless they toggle "Show All Pins")
+  const dirType = result?.directory_type || null;
+  const dirItems = Array.isArray(result?.directory_items) ? result.directory_items : [];
   const qText = query || "";
-  const mapWantsLabs = /\b(lab|labs|test|tests|blood\s*test|cbc|mri|ct\s*scan|x-?ray|ultrasound|scan|diagnostic|pathology|imaging|thyroid|lipid|hba1c|biopsy)\b|जांच|टेस्ट|लैब|एक्स-?रे|एमआरआई|सीटी\s*स्कैन/i.test(qText);
-  const mapWantsStores = /\b(medicine|medicines|med|meds|dawa|dawai|tablet|pill|syrup|generic|jan\s*aushadhi|kendra|pharmacy|chemist|store|shop)\b|दवा|दवाई|गोली|जेनेरिक|जन\s*औषधि|मेडिकल|स्टोर/i.test(qText);
-  const mapWantsBlood = /\b(blood\s*bank|blood\s*unit|plasma|platelet|transfusion|blood\s*donation)\b|ब्लड\s*बैंक|खून\s*चाहिए|रक्तदान/i.test(qText);
+  const mapWantsLabs =
+    dirType === "labs" ||
+    /\b(lab|labs|test|tests|blood\s*test|cbc|mri|ct\s*scan|x-?ray|ultrasound|scan|diagnostic|pathology|imaging|thyroid|lipid|hba1c|biopsy)\b|जांच|टेस्ट|लैब|डायग्नोस्टिक|पैथोलॉजी|एक्स-?रे|एमआरआई|सीटी\s*स्कैन/i.test(qText);
+  const mapWantsStores =
+    dirType === "stores" ||
+    /\b(medicine|medicines|med|meds|dawa|dawai|tablet|pill|syrup|generic|jan\s*aushadhi|kendra|pharmacy|chemist|store|shop)\b|दवा|दवाई|गोली|जेनेरिक|जन\s*औषधि|मेडिकल\s*स्टोर|स्टोर/i.test(qText);
+  const mapWantsBlood =
+    dirType === "blood_banks" ||
+    /\b(blood\s*bank|blood\s*unit|plasma|platelet|transfusion|blood\s*donation)\b|ब्लड\s*बैंक|खून\s*चाहिए|रक्तदान/i.test(qText);
   const mapWantsAmbulance = Boolean(
-    result?.is_emergency || /\b(ambulance|108|102|emergency|trauma|urgent)\b|एम्बुलेंस|आपातकाल|इमरजेंसी/i.test(qText)
+    dirType === "ambulances" ||
+      result?.is_emergency ||
+      /\b(ambulance|ambulances|ambulence|108|102|emergency|trauma|urgent)\b|ए[ंम]्?बुलेंस|ऐ[ंम]्?बुलेंस|आपातकाल|इमरजेंसी/i.test(qText)
   );
   const mapWantsHospitals =
-    suggested.length > 0 ||
-    Boolean(result?.is_emergency) ||
-    /\b(hospital|hospitals|doctor|clinic|opd|ward|icu|surgery)\b|अस्पताल|डॉक्टर/i.test(qText) ||
-    !(mapWantsLabs || mapWantsStores || mapWantsBlood || mapWantsAmbulance);
+    !dirType &&
+    (suggested.length > 0 ||
+      Boolean(result?.is_emergency) ||
+      /\b(hospital|hospitals|doctor|clinic|opd|ward|icu|surgery)\b|अस्पताल|डॉक्टर/i.test(qText) ||
+      !(mapWantsLabs || mapWantsStores || mapWantsBlood || mapWantsAmbulance));
 
   const focusedMapHospitals = showAllMapPins
     ? allMapData?.hospitals || []
@@ -484,10 +495,14 @@ export default function ResultsPopout({
       ? (allMapData?.hospitals || []).filter((h) => h.emergency_available)
       : []
     : [];
-  const focusedMapLabs = showAllMapPins || mapWantsLabs ? allMapData?.labs || [] : [];
-  const focusedMapStores = showAllMapPins || mapWantsStores ? allMapData?.stores || [] : [];
-  const focusedMapBloodBanks = showAllMapPins || mapWantsBlood ? allMapData?.bloodBanks || [] : [];
-  const focusedMapAmbulances = showAllMapPins || mapWantsAmbulance ? allMapData?.ambulances || [] : [];
+  const focusedMapLabs =
+    showAllMapPins ? allMapData?.labs || [] : mapWantsLabs ? (dirType === "labs" && dirItems.length ? dirItems : allMapData?.labs || []) : [];
+  const focusedMapStores =
+    showAllMapPins ? allMapData?.stores || [] : mapWantsStores ? (dirType === "stores" && dirItems.length ? dirItems : allMapData?.stores || []) : [];
+  const focusedMapBloodBanks =
+    showAllMapPins ? allMapData?.bloodBanks || [] : mapWantsBlood ? (dirType === "blood_banks" && dirItems.length ? dirItems : allMapData?.bloodBanks || []) : [];
+  const focusedMapAmbulances =
+    showAllMapPins ? allMapData?.ambulances || [] : mapWantsAmbulance ? (dirType === "ambulances" && dirItems.length ? dirItems : allMapData?.ambulances || []) : [];
 
   const mapSummaryParts = [];
   if (focusedMapHospitals.length > 0) {
@@ -913,13 +928,25 @@ export default function ResultsPopout({
               {!result.is_emergency && (
                 <section className="popout-summary-card">
                   <div className="inline-meta" style={{ marginTop: 0, marginBottom: 8 }}>
-                    {result.symptom_routing?.recommended_specialty &&
+                    {dirType ? (
+                      <span className="badge badge-ok">
+                        {dirType === "ambulances"
+                          ? "Directory: Ambulances"
+                          : dirType === "blood_banks"
+                          ? "Directory: Blood Banks"
+                          : dirType === "labs"
+                          ? "Directory: Diagnostic Labs"
+                          : "Directory: Jan Aushadhi Stores"}
+                      </span>
+                    ) : (
+                      result.symptom_routing?.recommended_specialty &&
                       (result.symptom_routing?.routing_status === "matched" ||
                         suggested.length > 0) && (
                         <span className="badge badge-ok">
                           {isMultiSpecialty ? "Specialties" : "Specialty"}: {specialtyDisplay}
                         </span>
-                      )}
+                      )
+                    )}
                     <span
                       className="badge badge-info"
                       title={result.llm_status_note || undefined}
@@ -1104,7 +1131,96 @@ export default function ResultsPopout({
               </section>
               )}
 
-              {/* 1. RECOMMENDED HOSPITALS */}
+              {/* 1. RECOMMENDED HOSPITALS (or DIRECT DIRECTORY CARDS) */}
+              {dirType && dirItems.length > 0 && (
+                <section className="card" style={{ marginBottom: 16 }}>
+                  <div className="card-header" style={{ marginBottom: 10 }}>
+                    <div>
+                      <h2>
+                        {dirType === "ambulances"
+                          ? `Nearby Ambulances (${dirItems.length})`
+                          : dirType === "blood_banks"
+                          ? `Nearby Blood Banks (${dirItems.length})`
+                          : dirType === "labs"
+                          ? `Nearby Diagnostic Labs (${dirItems.length})`
+                          : `Nearby Jan Aushadhi Kendras (${dirItems.length})`}
+                      </h2>
+                      <p className="muted">
+                        Sorted by straight-line distance when location is enabled. Informational directory — call directly to confirm availability.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        onClose();
+                        onNavigateTab?.(
+                          dirType === "labs" ? "labs" : dirType === "stores" ? "ocr" : "emergency"
+                        );
+                      }}
+                    >
+                      Open Full Tab →
+                    </button>
+                  </div>
+                  <div className="popout-hosp-grid">
+                    {dirItems.map((it, idx) => {
+                      const title = it.service_name || it.kendra_name || it.name || "Service";
+                      const tel = it.tel_link || sanitizeTelHref(it.phone);
+                      const maps = it.maps_url || buildMapsUrl(it.latitude, it.longitude);
+                      const idKey = it.ambulance_id || it.blood_bank_id || it.lab_id || it.store_id || idx;
+                      return (
+                        <article className="popout-hosp-card" key={idKey}>
+                          <div style={{ padding: 12, display: "flex", flexDirection: "column", gap: 6, flex: 1 }}>
+                            <div className="inline-meta" style={{ marginTop: 0 }}>
+                              {it.vehicle_type && <span className="badge badge-solid">{humanizeLabel(it.vehicle_type)}</span>}
+                              {it.lab_type && <span className="badge badge-solid">{humanizeLabel(it.lab_type)}</span>}
+                              {it.is_govt != null && (
+                                <span className={`badge ${it.is_govt ? "badge-ok" : "badge-info"}`}>
+                                  {it.is_govt ? "Govt" : "Private"}
+                                </span>
+                              )}
+                              {(it.available_24x7 || it.open_24x7) && <span className="badge badge-ok">24×7</span>}
+                              {it.nabl_accredited && <span className="badge badge-ok">NABL</span>}
+                              {it.home_collection && <span className="badge badge-info">Home Collect</span>}
+                              {it.distance_km != null && <span className="badge">{it.distance_km} km</span>}
+                              {it.est_charge_per_km_inr != null && (
+                                <span className="badge badge-ok">
+                                  {Number(it.est_charge_per_km_inr) === 0
+                                    ? "Free (Govt)"
+                                    : `${formatInr(it.est_charge_per_km_inr)}/km`}
+                                </span>
+                              )}
+                            </div>
+                            <strong style={{ fontSize: "0.94rem", color: "var(--text)" }}>{title}</strong>
+                            <div className="muted" style={{ fontSize: "0.78rem" }}>
+                              {it.service_area || it.address || it.driver_or_desk_name || "Bhopal"}
+                              {it.operating_hours ? ` · ${it.operating_hours}` : ""}
+                            </div>
+                            {it.phone && (
+                              <div className="muted" style={{ fontSize: "0.78rem", fontWeight: 600 }}>
+                                📞 {it.phone}
+                              </div>
+                            )}
+                            <div className="hosp-card-actions" style={{ marginTop: "auto" }}>
+                              {tel && (
+                                <a className="btn btn-primary btn-sm" href={tel}>
+                                  Call Now
+                                </a>
+                              )}
+                              {maps && (
+                                <a className="btn btn-secondary btn-sm" href={maps} target="_blank" rel="noreferrer">
+                                  Map ↗
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
               {suggested.length > 0 && (
                 <section className="card" style={{ marginBottom: 16 }}>
                   <div className="card-header" style={{ marginBottom: 10 }}>

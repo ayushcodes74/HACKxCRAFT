@@ -305,6 +305,38 @@ def load_ambulances() -> list[dict[str, Any]]:
     ]
 
 
+@lru_cache(maxsize=1)
+def load_blood_banks() -> list[dict[str, Any]]:
+    rows = _read_csv("blood_banks.csv")
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        out.append(
+            {
+                "blood_bank_id": r["blood_bank_id"].strip(),
+                "name": r["name"].strip(),
+                "address": _opt_str(r.get("address")),
+                "latitude": _opt_float(r.get("latitude")),
+                "longitude": _opt_float(r.get("longitude")),
+                "phone": _opt_str(r.get("phone")),
+                "is_govt": _opt_bool(r.get("is_govt")),
+                "open_24x7": _opt_bool(r.get("open_24x7")),
+                "stock_by_blood_group": {
+                    "A+": _opt_str(r.get("stock_a_pos")),
+                    "A-": _opt_str(r.get("stock_a_neg")),
+                    "B+": _opt_str(r.get("stock_b_pos")),
+                    "B-": _opt_str(r.get("stock_b_neg")),
+                    "AB+": _opt_str(r.get("stock_ab_pos")),
+                    "AB-": _opt_str(r.get("stock_ab_neg")),
+                    "O+": _opt_str(r.get("stock_o_pos")),
+                    "O-": _opt_str(r.get("stock_o_neg")),
+                },
+                "source": "curated_public",
+                "data_status": "unverified",
+            }
+        )
+    return out
+
+
 def clear_caches() -> None:
     """Clear all cached dataset loaders so subsequent reads reload from disk."""
     for loader in (
@@ -317,6 +349,7 @@ def clear_caches() -> None:
         load_insurance_rules,
         load_symptom_routing,
         load_ambulances,
+        load_blood_banks,
     ):
         loader.cache_clear()
 

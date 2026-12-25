@@ -94,10 +94,15 @@ export default function App() {
   const [popoutState, setPopoutState] = useState({
     open: false,
     query: "",
+    lang: "hinglish",
     loading: false,
     result: null,
     error: "",
   });
+  // Active-chat-only in-memory context (never persisted to storage/DB; clears on New Chat or reload)
+  const [chatHistory, setChatHistory] = useState([]);
+  const chatHistoryRef = useRef([]);
+  chatHistoryRef.current = chatHistory;
 
   const [store, setStore] = useState(() => loadHealthState());
   const storeRef = useRef(store);
@@ -342,6 +347,8 @@ export default function App() {
 
   const handleSignOut = useCallback(async () => {
     clearDirectGoogleToken();
+    chatHistoryRef.current = [];
+    setChatHistory([]);
     try {
       sessionStorage.removeItem("arogya_admin_token");
     } catch {
@@ -830,6 +837,18 @@ export default function App() {
     });
   };
 
+  const handleClearChat = useCallback(() => {
+    chatHistoryRef.current = [];
+    setChatHistory([]);
+    setPopoutState((prev) => ({
+      ...prev,
+      query: "",
+      loading: false,
+      result: null,
+      error: "",
+    }));
+  }, []);
+
   const runGlobalSearch = useCallback(
     async (rawQuery, options = {}) => {
       const msg = String(rawQuery || "").trim();
@@ -838,13 +857,33 @@ export default function App() {
         window.location.hash = "#app";
       }
       setView("app");
-      setPopoutState({
+      const baseHistory = options.resetHistory ? [] : chatHistoryRef.current;
+      const historyForApi = baseHistory
+        .slice(-12)
+        .filter((h) => h && (h.role === "user" || h.role === "assistant") && h.content)
+        .map((h) => ({ role: h.role, content: String(h.content).slice(0, 1000) }));
+      const userTurn = {
+        id: makeId("turn"),
+        role: "user",
+        content: msg,
+        lang: options.lang || null,
+      };
+      const withUser = [...baseHistory, userTurn].slice(-20);
+      chatHistoryRef.current = withUser;
+      setChatHistory(withUser);
+
+      const nextLang =
+        options.lang === "hi" || options.lang === "en" || options.lang === "hinglish"
+          ? options.lang
+          : null;
+      setPopoutState((prev) => ({
         open: true,
         query: msg,
+        lang: nextLang || prev.lang || "hinglish",
         loading: true,
         result: null,
         error: "",
-      });
+      }));
       try {
         const current = storeRef.current;
         const member =
@@ -857,6 +896,7 @@ export default function App() {
           message: msg,
           member_id: signedInReal ? member?.id || null : null,
           member_policies: signedInReal ? (member?.policies || []).map((p) => p.planId) : [],
+          history: historyForApi,
         };
         if (options.lang === "hi" || options.lang === "en" || options.lang === "hinglish") {
           payload.lang = options.lang;
@@ -870,21 +910,36 @@ export default function App() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        setPopoutState({
+        const replyText = String(res?.data?.reply_text || "").trim();
+        if (replyText) {
+          const assistantTurn = {
+            id: makeId("turn"),
+            role: "assistant",
+            content: replyText.slice(0, 1000),
+            lang: res?.data?.lang || nextLang || null,
+            specialty: res?.data?.symptom_routing?.recommended_specialty || null,
+          };
+          const updated = [...chatHistoryRef.current, assistantTurn].slice(-20);
+          chatHistoryRef.current = updated;
+          setChatHistory(updated);
+        }
+        setPopoutState((prev) => ({
           open: true,
           query: msg,
+          lang: nextLang || prev.lang || "hinglish",
           loading: false,
           result: res.data,
           error: "",
-        });
+        }));
       } catch (err) {
-        setPopoutState({
+        setPopoutState((prev) => ({
           open: true,
           query: msg,
+          lang: nextLang || prev.lang || "hinglish",
           loading: false,
           result: null,
           error: err.message,
-        });
+        }));
       }
     },
     [coords.enabled, coords.lat, coords.lng]
@@ -1555,12 +1610,15 @@ export default function App() {
         <ResultsPopout
           open={popoutState.open}
           query={popoutState.query}
+          preferredLang={popoutState.lang}
           result={popoutState.result}
           loading={popoutState.loading}
           error={popoutState.error}
           coords={coords}
           selectedMember={isRealAuth ? selectedMember : null}
           allMapData={allMapData}
+          chatHistory={chatHistory}
+          onClearChat={handleClearChat}
           onClose={() => setPopoutState((prev) => ({ ...prev, open: false }))}
           onNewSearch={runGlobalSearch}
           onJumpToHospital={handleJumpToHospital}
@@ -1638,9 +1696,9 @@ export default function App() {
             pendingActionRef.current = null;
             setAuthModalOpen(true);
           }}
-          onHeroSubmit={(text) => {
+          onHeroSubmit={(text, opts) => {
             setActiveTab("hospitals");
-            runGlobalSearch(text);
+            runGlobalSearch(text, opts);
           }}
         />
       </div>

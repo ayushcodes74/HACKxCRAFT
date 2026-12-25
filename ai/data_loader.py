@@ -337,24 +337,56 @@ def rank_hospitals(
     scheme: str | None = None,
     limit: int = 5,
     cost_estimator=None,
+    required_specialties: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Rank Bhopal hospitals with explainable EN/HI 'why recommended' tags.
 
+    When ``required_specialties`` has 2+ distinct specialties, strictly keeps only
+    hospitals that list ALL required specialties (falling back to highest-coverage
+    partial matches flagged with ``all_specialties_matched=False`` only when zero
+    catalog hospitals cover every requested specialty).
     Uses ``best match for selected preferences`` terminology (never ``best hospital``).
     Omits ``distance_km`` when ``lat``/``lng`` are not provided.
     """
     hospitals = load_hospitals()
-    filtered = (
-        [h for h in hospitals if hospital_matches_specialty(h, specialty)]
-        if specialty
-        else list(hospitals)
-    )
+    req_specs: list[str] = []
+    for sp in list(required_specialties or []) + ([specialty] if specialty else []):
+        cleaned = str(sp or "").strip()
+        if cleaned and cleaned.lower() not in {x.lower() for x in req_specs}:
+            req_specs.append(cleaned)
+
     fallback_used = False
-    if specialty and not filtered:
-        # Graceful fallback so UI/chat never returns empty list for specialties
-        # absent from the 10-hospital Bhopal seed file (e.g., Pulmonology/Ophthalmology).
-        filtered = [h for h in hospitals if hospital_matches_specialty(h, "general medicine")] or list(hospitals)
-        fallback_used = True
+    all_specialties_matched = True
+    if len(req_specs) >= 2:
+        strict_matches = [
+            h for h in hospitals if all(hospital_matches_specialty(h, sp) for sp in req_specs)
+        ]
+        if strict_matches:
+            filtered = strict_matches
+        else:
+            all_specialties_matched = False
+            scored_partial = [
+                (
+                    sum(1 for sp in req_specs if hospital_matches_specialty(h, sp)),
+                    h,
+                )
+                for h in hospitals
+            ]
+            max_cov = max((cnt for cnt, _ in scored_partial), default=0)
+            filtered = (
+                [h for cnt, h in scored_partial if cnt == max_cov and cnt > 0]
+                if max_cov > 0
+                else ([h for h in hospitals if hospital_matches_specialty(h, "general medicine")] or list(hospitals))
+            )
+            fallback_used = True
+    elif req_specs:
+        filtered = [h for h in hospitals if hospital_matches_specialty(h, req_specs[0])]
+        if not filtered:
+            filtered = [h for h in hospitals if hospital_matches_specialty(h, "general medicine")] or list(hospitals)
+            fallback_used = True
+            all_specialties_matched = False
+    else:
+        filtered = list(hospitals)
 
     pref = (preference or "balanced").strip().lower()
     weights = {
@@ -371,17 +403,43 @@ def rank_hospitals(
         if lat is not None and lng is not None and h["latitude"] is not None and h["longitude"] is not None:
             dist = haversine_km(lat, lng, h["latitude"], h["longitude"])
 
+        matched_for_h = [sp for sp in req_specs if hospital_matches_specialty(h, sp)]
+        missing_for_h = [sp for sp in req_specs if not hospital_matches_specialty(h, sp)]
+
         est_cost = None
         if cost_estimator is not None:
-            est_cost = cost_estimator(
-                city_tier="tier_2",
-                hospital_category=h["category"],
-                specialty=specialty or "General Medicine",
-                treatment_type="consultation",
-                room_category="opd",
-                stay_days=0,
-                num_tests=1,
-            )
+            if len(req_specs) >= 2:
+                try:
+                    est_cost = cost_estimator(
+                        city_tier="tier_2",
+                        hospital_category=h["category"],
+                        specialty=req_specs[0],
+                        specialties=req_specs,
+                        treatment_type="consultation",
+                        room_category="opd",
+                        stay_days=0,
+                        num_tests=1,
+                    )
+                except TypeError:
+                    est_cost = cost_estimator(
+                        city_tier="tier_2",
+                        hospital_category=h["category"],
+                        specialty=req_specs[0],
+                        treatment_type="consultation",
+                        room_category="opd",
+                        stay_days=0,
+                        num_tests=1,
+                    )
+            else:
+                est_cost = cost_estimator(
+                    city_tier="tier_2",
+                    hospital_category=h["category"],
+                    specialty=req_specs[0] if req_specs else "General Medicine",
+                    treatment_type="consultation",
+                    room_category="opd",
+                    stay_days=0,
+                    num_tests=1,
+                )
 
         scheme_match = False
         if scheme:
@@ -399,6 +457,9 @@ def rank_hospitals(
                 "expected_cost_inr": est_cost["expected_inr"] if est_cost else None,
                 "scheme_matched": scheme_match,
                 "specialty_fallback_used": fallback_used,
+                "matched_specialties": matched_for_h,
+                "missing_specialties": missing_for_h,
+                "all_specialties_matched": not missing_for_h,
                 "maps_url": (
                     f"https://www.google.com/maps/search/?api=1&query={h['latitude']},{h['longitude']}"
                     if h["latitude"] is not None and h["longitude"] is not None
@@ -443,7 +504,19 @@ def rank_hospitals(
 
         reasons_en: list[str] = []
         reasons_hi: list[str] = []
-        if e["expected_cost_inr"] is not None and e["expected_cost_inr"] == min_c:
+        if len(req_specs) >= 2:
+            if not e["missing_specialties"]:
+                joined = " + ".join(req_specs)
+                reasons_en.append(f"Covers all requested departments: {joined}")
+                reasons_hi.append(f"सभी आवश्यक विभाग उपलब्ध: {joined}")
+            else:
+                reasons_en.append(
+                    f"Partial match ({len(e['matched_specialties'])}/{len(req_specs)}) — missing {', '.join(e['missing_specialties'])}"
+                )
+                reasons_hi.append(
+                    f"आंशिक मिलान ({len(e['matched_specialties'])}/{len(req_specs)}) — उपलब्ध नहीं: {', '.join(e['missing_specialties'])}"
+                )
+        if e["expected_cost_inr"] is not None and e["expected_cost_inr"] == min_c and len(enriched) > 1:
             reasons_en.append("Lowest estimated cost among matched options")
             reasons_hi.append("विकल्पों में सबसे कम अनुमानित खर्च")
         if e["distance_km"] is not None and e["distance_km"] == min_d:
@@ -458,7 +531,7 @@ def rank_hospitals(
         if e.get("abdm_enabled"):
             reasons_en.append("ABDM Scan & Share flagged (unverified)")
             reasons_hi.append("ABDM स्कैन एंड शेयर फ्लैग (असत्यापित)")
-        if fallback_used:
+        if fallback_used and len(req_specs) < 2:
             reasons_en.append("General Medicine fallback (exact specialty unavailable in demo seed)")
             reasons_hi.append("सामान्य चिकित्सा विकल्प (डेमो डेटा में सटीक विभाग उपलब्ध नहीं)")
         if not reasons_en:
@@ -470,6 +543,7 @@ def rank_hospitals(
 
     enriched.sort(
         key=lambda x: (
+            -len(x["matched_specialties"]),
             -x["match_score"],
             x["expected_cost_inr"] if x["expected_cost_inr"] is not None else 1e9,
         )

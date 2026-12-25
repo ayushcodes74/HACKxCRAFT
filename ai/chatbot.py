@@ -20,7 +20,11 @@ from typing import Any
 from ai.cost_predictor import predict_cost
 from ai.data_loader import haversine_km, load_ambulances, load_hospitals, load_insurance_rules, rank_hospitals
 from ai.llm_client import LLMClient
-from ai.policy_calculator import compare_hospitals_with_policies, infer_policy_ids_from_text
+from ai.policy_calculator import (
+    compare_hospitals_with_policies,
+    estimate_multi_specialty_cost,
+    infer_policy_ids_from_text,
+)
 from ai.report_guard import detect_health_myths
 from ai.symptom_router import (
     NON_DIAGNOSIS_DISCLAIMER_EN,
@@ -105,6 +109,14 @@ def _infer_specialty_from_text(message: str) -> str | None:
         if re.search(pat, message or "", re.I):
             return spec
     return None
+
+
+def _infer_all_specialties_from_text(message: str) -> list[str]:
+    found: list[str] = []
+    for pat, spec in _PROCEDURE_SPECIALTY_PATTERNS:
+        if re.search(pat, message or "", re.I) and spec not in found:
+            found.append(spec)
+    return found
 
 
 def _build_emergency_response(
@@ -289,6 +301,79 @@ def _build_journey(
     ]
 
 
+_FOLLOWUP_CONTEXT_RE = re.compile(
+    r"\b(it|its|that|this|there|these|those|same|there|cost|price|budget|fee|fees|charge|charges|rate|surgery|operation|ipd|opd|ward|room|private|semi|general|cover|covered|coverage|policy|insurance|pm-?jay|ayushman|cghs|lic|bhel|cashless|compare|near|nearest|nearer|closest|cheap|cheaper|cheapest|hospital|doctor|plan|save|saving|savings|kitna|kitne|kharch|wahan|iska|iski|isme|usme|yeh|woh)\b|"
+    r"खर्च|कीमत|दाम|सर्जरी|ऑपरेशन|कवर|पॉलिसी|बीमा|अस्पताल|डॉक्टर|कितना|कितने|वहाँ|इसका|इसमें|उसमें|नज़दीक|सस्ता",
+    re.I,
+)
+
+
+def _sanitize_history(
+    history: list[dict[str, str]] | None,
+    *,
+    max_turns: int = 8,
+    max_chars: int = 400,
+) -> list[dict[str, str]]:
+    """Keep only valid user/assistant turns from the active chat session."""
+    if not history:
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        content = str(item.get("content") or "").strip()
+        if role not in {"user", "assistant"} or not content:
+            continue
+        cleaned.append({"role": role, "content": content[:max_chars]})
+    return cleaned[-max_turns:]
+
+
+def _format_history_block(turns: list[dict[str, str]]) -> str:
+    if not turns:
+        return "None (first turn in active chat)."
+    lines = []
+    for t in turns:
+        speaker = "User" if t["role"] == "user" else "Arogya"
+        lines.append(f"{speaker}: {t['content']}")
+    return "\n".join(lines)
+
+
+def _infer_context_from_history(
+    turns: list[dict[str, str]],
+    *,
+    preferred_lang: str | None = None,
+) -> tuple[str | None, list[str], str | None]:
+    """Extract latest specialty, policy IDs, and tx_type from prior active-chat user turns."""
+    ctx_specialty: str | None = None
+    ctx_policies: list[str] = []
+    ctx_tx_type: str | None = None
+    for t in reversed(turns):
+        if t["role"] != "user":
+            continue
+        txt = t["content"]
+        if not ctx_specialty:
+            spec = _infer_specialty_from_text(txt)
+            if not spec:
+                prev_sym = route_symptom(txt, preferred_lang=preferred_lang)
+                if (
+                    prev_sym.get("routing_status") == "matched"
+                    and not prev_sym.get("is_emergency_red_flag")
+                ):
+                    spec = prev_sym.get("recommended_specialty")
+            if spec:
+                ctx_specialty = spec
+        if not ctx_tx_type:
+            if re.search(r"\b(surgery|operation|operate|knee replacement|cataract|angioplasty|सर्जरी|ऑपरेशन)\b", txt, re.I):
+                ctx_tx_type = "surgery"
+            elif re.search(r"\b(ipd|inpatient|hospitali[sz]ation|admit|admission|ward|भर्ती)\b", txt, re.I):
+                ctx_tx_type = "ipd"
+        for pid in infer_policy_ids_from_text(txt):
+            if pid and pid not in ctx_policies:
+                ctx_policies.append(pid)
+    return ctx_specialty, ctx_policies, ctx_tx_type
+
+
 def handle_chat(
     message: str,
     member_id: str | None = None,
@@ -297,16 +382,19 @@ def handle_chat(
     lng: float | None = None,
     preference: str = "balanced",
     member_policies: list[str] | None = None,
+    history: list[dict[str, str]] | None = None,
     llm_client: LLMClient | None = None,
 ) -> dict[str, Any]:
     """Handle one conversational turn returning rich structured cards + safe text."""
+    active_history = _sanitize_history(history)
+    history_block = _format_history_block(active_history)
     requested_hinglish = lang == "hinglish"
     route_pref = "en" if requested_hinglish else (lang if lang in {"en", "hi"} else None)
     detected_lang = detect_language(message, preferred=route_pref)
     response_lang = "hinglish" if requested_hinglish else detected_lang
     disclaimer = NON_DIAGNOSIS_DISCLAIMER_HI if response_lang == "hi" else NON_DIAGNOSIS_DISCLAIMER_EN
 
-    # 1. Symptom routing & strict red-flag priority
+    # 1. Symptom routing & strict red-flag priority (current message only — never old history)
     sym = route_symptom(message, preferred_lang=detected_lang)
 
     # 2. Health myth / unsafe remedy detection
@@ -325,7 +413,16 @@ def handle_chat(
             disclaimer=disclaimer,
         )
 
-    # 4. Infer treatment type, room tier, and active single/multiple policies
+    # 4. Infer treatment type, room tier, and active single/multiple policies (with active-chat carryover)
+    is_followup_turn = bool(active_history) and not bool(_GREETING_RE.match(message or "")) and bool(
+        _FOLLOWUP_CONTEXT_RE.search(message or "")
+    )
+    ctx_specialty, ctx_policies, ctx_tx_type = (
+        _infer_context_from_history(active_history, preferred_lang=detected_lang)
+        if is_followup_turn
+        else (None, [], None)
+    )
+
     inferred_tx_type = "opd"
     inferred_room = "opd"
     if re.search(r"\b(surgery|operation|operate|knee replacement|cataract|angioplasty|सर्जरी|ऑपरेशन)\b", message, re.I):
@@ -334,6 +431,9 @@ def handle_chat(
     elif re.search(r"\b(ipd|inpatient|hospitali[sz]ation|admit|admission|ward|भर्ती)\b", message, re.I):
         inferred_tx_type = "ipd"
         inferred_room = "semi_private"
+    elif ctx_tx_type and is_followup_turn:
+        inferred_tx_type = ctx_tx_type
+        inferred_room = "semi_private"
     if re.search(r"\b(private\s+room|single\s+room)\b", message, re.I) and inferred_tx_type != "opd":
         inferred_room = "private"
     elif re.search(r"\b(general\s+ward)\b", message, re.I) and inferred_tx_type != "opd":
@@ -341,24 +441,46 @@ def handle_chat(
 
     mentioned_policies = infer_policy_ids_from_text(message)
     effective_policies: list[str] = []
-    for pid in list(member_policies or []) + mentioned_policies:
+    for pid in list(member_policies or []) + (mentioned_policies or ctx_policies):
         if pid and pid not in effective_policies:
             effective_policies.append(pid)
 
     # 5. Hospital ranking + ML cost predictions + post-policy comparison
     specialty = sym.get("recommended_specialty")
+    required_specialties: list[str] = []
+    for sp in list(sym.get("matched_specialties") or []) + _infer_all_specialties_from_text(message):
+        if sp and sp not in required_specialties:
+            required_specialties.append(sp)
+    used_history_specialty = False
     if sym["routing_status"] != "matched" or not specialty:
         inferred_spec = _infer_specialty_from_text(message)
-        specialty = inferred_spec or specialty or "General Medicine"
-        if inferred_spec and sym["routing_status"] != "matched":
+        if inferred_spec:
+            specialty = inferred_spec
+        elif ctx_specialty:
+            specialty = ctx_specialty
+            used_history_specialty = True
+        else:
+            specialty = specialty or "General Medicine"
+        if (inferred_spec or ctx_specialty) and sym["routing_status"] != "matched":
             sym = {
                 **sym,
-                "recommended_specialty": inferred_spec,
-                "hospital_search_specialty": inferred_spec,
+                "recommended_specialty": specialty,
+                "hospital_search_specialty": specialty,
+                "matched_specialties": required_specialties or [specialty],
             }
+    if not required_specialties:
+        required_specialties = [specialty or "General Medicine"]
+    elif len(required_specialties) > 1 and required_specialties[0] == "General Medicine":
+        non_gen = [s for s in required_specialties if s != "General Medicine"]
+        if non_gen:
+            required_specialties = non_gen + ["General Medicine"]
+    specialty = required_specialties[0]
+    specialty_display = " + ".join(required_specialties)
+    sym = {**sym, "matched_specialties": required_specialties}
+
     suggested_hospitals: list[dict[str, Any]] = []
     hospital_comparison: dict[str, Any] | None = None
-    wants_hospitals = sym["routing_status"] == "matched" or re.search(
+    wants_hospitals = sym["routing_status"] == "matched" or used_history_specialty or re.search(
         r"\b(hospital|doctor|clinic|compare|cost|feature|policy|insurance|covered|coverage|surgery|operation|replacement|cataract|pm-?jay|ayushman|cghs|lic|bhel|bhopal)\b|अस्पताल|डॉक्टर|तुलना|खर्च|सर्जरी|ऑपरेशन",
         message,
         re.I,
@@ -373,15 +495,17 @@ def handle_chat(
         )
         suggested_hospitals = rank_hospitals(
             specialty=specialty,
+            required_specialties=required_specialties,
             lat=lat,
             lng=lng,
             preference=preference,
             scheme=active_scheme_hint,
             limit=3,
-            cost_estimator=predict_cost,
+            cost_estimator=estimate_multi_specialty_cost,
         )
         hospital_comparison = compare_hospitals_with_policies(
             specialty=specialty,
+            specialties=required_specialties,
             treatment_type=inferred_tx_type,
             room_category=inferred_room,
             plan_ids=effective_policies,
@@ -510,18 +634,41 @@ def handle_chat(
                 net_note = f" | est. after selected policies: ₹{int(top_hosp['net_expected_inr']):,} (gross ₹{int(top_hosp['gross_expected_inr']):,})"
         if response_lang == "hi":
             parts.append(
-                f"यदि आराम न मिले तो **{specialty}** विशेषज्ञ से मिलें। चयनित प्राथमिकता अनुसार उपयुक्त विकल्प: "
-                f"**{top_hosp['name']}** (अनुमानित {inferred_tx_type.upper()}: {cost_txt}{dist_txt}{net_note})।"
+                f"यदि आराम न मिले तो **{specialty_display}** विशेषज्ञ से मिलें। "
+                + (
+                    f"दोनों समस्याओं को कवर करने वाला विकल्प: "
+                    if len(required_specialties) >= 2 and hospital_comparison and hospital_comparison.get("all_specialties_matched")
+                    else "चयनित प्राथमिकता अनुसार उपयुक्त विकल्प: "
+                )
+                + f"**{top_hosp['name']}** (अनुमानित संयुक्त {inferred_tx_type.upper()}: {cost_txt}{dist_txt}{net_note})।"
+                if len(required_specialties) >= 2
+                else f"यदि आराम न मिले तो **{specialty}** विशेषज्ञ से मिलें। चयनित प्राथमिकता अनुसार उपयुक्त विकल्प: **{top_hosp['name']}** (अनुमानित {inferred_tx_type.upper()}: {cost_txt}{dist_txt}{net_note})।"
             )
         elif response_lang == "hinglish":
+            multi_label = (
+                f"Dono ({specialty_display}) cover karne wala option: "
+                if len(required_specialties) >= 2 and hospital_comparison and hospital_comparison.get("all_specialties_matched")
+                else f"Partial match ({specialty_display} — koi single hospital demo list me sabhi cover nahi karta): "
+                if len(required_specialties) >= 2
+                else "Best option: "
+            )
+            est_word = "combined est." if len(required_specialties) >= 2 else "est."
             parts.append(
-                f"Agar aaram na mile to **{specialty}** specialist se milein. Best option: "
-                f"**{top_hosp['name']}** (est. {inferred_tx_type.upper()}: {cost_txt}{dist_txt}{net_note})."
+                f"Agar aaram na mile to **{specialty_display}** specialist se milein. {multi_label}"
+                f"**{top_hosp['name']}** ({est_word} {inferred_tx_type.upper()}: {cost_txt}{dist_txt}{net_note})."
             )
         else:
+            multi_label = (
+                f"Hospital covering all requested departments ({specialty_display}): "
+                if len(required_specialties) >= 2 and hospital_comparison and hospital_comparison.get("all_specialties_matched")
+                else f"Closest partial match (no single hospital in demo list covers all of {specialty_display}): "
+                if len(required_specialties) >= 2
+                else "Best match for selected preferences: "
+            )
+            est_word = "combined indicative" if len(required_specialties) >= 2 else "indicative"
             parts.append(
-                f"If it doesn't improve, consider a **{specialty}** specialist. Best match for selected preferences: "
-                f"**{top_hosp['name']}** (indicative {inferred_tx_type.upper()}: {cost_txt}{dist_txt}{net_note})."
+                f"If it doesn't improve, consider **{specialty_display}**. {multi_label}"
+                f"**{top_hosp['name']}** ({est_word} {inferred_tx_type.upper()}: {cost_txt}{dist_txt}{net_note})."
             )
     if coverage_summary and coverage_summary.get("checks"):
         ins_lines = [c["reason"] for c in coverage_summary["checks"] if c.get("is_insurance")]
@@ -555,10 +702,12 @@ def handle_chat(
                     'Return STRICT JSON: {"reply_text": "...", "is_potential_emergency": false}.'
                 ),
                 user_prompt=(
-                    f"User ({lang_label}): {message}\n"
+                    f"Active chat history (oldest to newest — use for context only):\n{history_block}\n\n"
+                    f"Current User ({lang_label}): {message}\n"
                     f"Grounded safe guidance: {sym.get('safe_home_remedy')}\n"
                     f"Red-flag guidance (condense briefly if relevant): {sym.get('red_flag_warning')}\n"
-                    f"Specialty: {specialty}\n"
+                    f"Specialty: {specialty_display} (all_matched={hospital_comparison.get('all_specialties_matched') if hospital_comparison else True})\n"
+                    f"Multi-specialty cost note: {hospital_comparison.get('multi_specialty_note') if hospital_comparison else 'single specialty'}\n"
                     f"Top hospital option: {top_hosp['name'] if top_hosp else None} | gross={top_hosp.get('gross_expected_inr') if top_hosp else None} | net_after_policies={top_hosp.get('net_expected_inr') if top_hosp else None} | policies={effective_policies}\n"
                     f"Comparison summary (name, category, gross_inr, net_after_policies_inr, facilities): {[(c['name'], c['category'], c['gross_expected_inr'], c['net_expected_inr'], c['facilities'][:3]) for c in (hospital_comparison['hospitals'][:3] if hospital_comparison else [])]}\n"
                     f"Coverage info: {coverage_summary['checks'] if coverage_summary else None}\n"
@@ -613,7 +762,8 @@ def handle_chat(
                     '"is_health_query": true, "is_potential_emergency": false}.'
                 ),
                 user_prompt=(
-                    f"User ({lang_label}): {message}\n"
+                    f"Active chat history (oldest to newest — use for context only):\n{history_block}\n\n"
+                    f"Current User ({lang_label}): {message}\n"
                     f"Allowed specialties: {allowed_specs}\n"
                     f"Respond in {lang_label}."
                 ),

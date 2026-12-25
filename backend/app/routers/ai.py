@@ -174,6 +174,7 @@ class MLCostPredictRequest(BaseModel):
     city_tier: str | int | None = "tier_2"
     hospital_category: str | None = "private"
     specialty: str | None = "General Medicine"
+    specialties: list[str] | None = Field(default=None, max_length=6)
     treatment_type: str | None = "consultation"
     room_category: str | None = "opd"
     stay_days: int | None = Field(default=None, ge=0, le=60)
@@ -205,6 +206,7 @@ class GuardCheckRequest(BaseModel):
 
 class HospitalCompareRequest(BaseModel):
     specialty: str = "General Medicine"
+    specialties: list[str] | None = Field(default=None, max_length=6)
     treatment_type: Literal["consultation", "opd", "ipd", "surgery", "day_care", "diagnostic"] = "surgery"
     room_category: Literal["opd", "general_ward", "semi_private", "private", "deluxe", "suite", "icu"] = "semi_private"
     city_tier: str = "tier_2"
@@ -219,6 +221,11 @@ class HospitalCompareRequest(BaseModel):
     limit: int = Field(default=8, ge=1, le=20)
 
 
+class ChatHistoryItem(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=1000)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     member_id: str | None = None
@@ -227,6 +234,7 @@ class ChatRequest(BaseModel):
     lng: float | None = Field(default=None, ge=-180.0, le=180.0)
     preference: Literal["balanced", "lowest_cost", "nearest", "best_facilities", "insurance_friendly"] = "balanced"
     member_policies: list[str] | None = None
+    history: list[ChatHistoryItem] = Field(default_factory=list, max_length=20)
 
 
 @router.get("/api/ai/health", summary="Check AI/ML model, OCR, and LLM/Vision readiness")
@@ -246,16 +254,29 @@ def ai_health(settings: Settings = Depends(get_settings)) -> JSONResponse:
 
 @router.post("/api/ai/cost/predict", summary="Predict itemized gross treatment cost using ML")
 def ai_cost_predict(payload: MLCostPredictRequest) -> JSONResponse:
-    result = cost_predictor.predict_cost(
-        city_tier=payload.city_tier,
-        hospital_category=payload.hospital_category,
-        specialty=payload.specialty,
-        treatment_type=payload.treatment_type,
-        room_category=payload.room_category,
-        stay_days=payload.stay_days,
-        num_tests=payload.num_tests,
-        include_addons=payload.include_addons,
-    )
+    if payload.specialties and len(payload.specialties) >= 2:
+        result = policy_calculator.estimate_multi_specialty_cost(
+            city_tier=payload.city_tier,
+            hospital_category=payload.hospital_category,
+            specialty=payload.specialty,
+            specialties=payload.specialties,
+            treatment_type=payload.treatment_type or "consultation",
+            room_category=payload.room_category or "opd",
+            stay_days=payload.stay_days,
+            num_tests=payload.num_tests,
+            include_addons=payload.include_addons,
+        )
+    else:
+        result = cost_predictor.predict_cost(
+            city_tier=payload.city_tier,
+            hospital_category=payload.hospital_category,
+            specialty=payload.specialty,
+            treatment_type=payload.treatment_type,
+            room_category=payload.room_category,
+            stay_days=payload.stay_days,
+            num_tests=payload.num_tests,
+            include_addons=payload.include_addons,
+        )
     return envelope_json_response(
         ApiResponse(data=result, meta=_ai_meta(notes=[result["disclaimer"]]), error=None)
     )
@@ -415,6 +436,7 @@ def ai_compare_hospitals(payload: HospitalCompareRequest) -> JSONResponse:
     coords = validate_location_params(lat=payload.lat, lng=payload.lng, max_distance_km=None)
     result = policy_calculator.compare_hospitals_with_policies(
         specialty=payload.specialty,
+        specialties=payload.specialties,
         treatment_type=payload.treatment_type,
         room_category=payload.room_category,
         city_tier=payload.city_tier,
@@ -461,6 +483,7 @@ def ai_chat(
         lng=payload.lng,
         preference=payload.preference,
         member_policies=payload.member_policies,
+        history=[h.model_dump() for h in payload.history],
         llm_client=llm,
     )
     dist_method = "haversine_straight_line" if (payload.lat is not None and payload.lng is not None) else None

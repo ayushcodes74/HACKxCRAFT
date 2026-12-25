@@ -300,42 +300,129 @@ def route_symptom(
         if sc >= 82.0:
             scored.append((sc, entry, kws))
 
-    if not scored:
-        phrase_aliases = {
-            "sar dard": "headache",
-            "sir dard": "headache",
-            "pet dard": "stomach_pain",
-            "ghutne dard": "knee_pain",
-            "ghutno me dard": "knee_pain",
-        }
-        for phr, target_id in phrase_aliases.items():
-            if phr in query_norm and target_id in by_id:
-                scored.append((88.0, by_id[target_id], [phr]))
-    if not scored:
-        q_tokens = query_norm.split()
-        for tok in q_tokens:
-            mapped_id = typo_aliases.get(tok)
-            if mapped_id and mapped_id in by_id:
-                scored.append((86.0, by_id[mapped_id], [tok]))
+    # Always run joined/compound Hinglish & Hindi phrase aliases so multi-symptom queries
+    # like "mujhe petdard aur bukhar h" catch BOTH symptoms instead of only the spaced word.
+    phrase_aliases = {
+        "sar dard": "headache",
+        "sardard": "headache",
+        "sir dard": "headache",
+        "sirdard": "headache",
+        "pet dard": "stomach_pain",
+        "petdard": "stomach_pain",
+        "pet me dard": "stomach_pain",
+        "pet mein dard": "stomach_pain",
+        "ghutne dard": "knee_pain",
+        "ghutnedard": "knee_pain",
+        "ghutno me dard": "knee_pain",
+        "ghutno mein dard": "knee_pain",
+        "kamar dard": "back_pain",
+        "kamardard": "back_pain",
+        "kamar me dard": "back_pain",
+        "daant dard": "toothache",
+        "daantdard": "toothache",
+        "dant dard": "toothache",
+        "dantdard": "toothache",
+        "kaan dard": "ear_pain",
+        "kaandard": "ear_pain",
+        "kaan me dard": "ear_pain",
+        "gala dard": "sore_throat",
+        "galadard": "sore_throat",
+        "gale me dard": "sore_throat",
+        "पेटदर्द": "stomach_pain",
+        "सिरदर्द": "headache",
+        "कमरदर्द": "back_pain",
+        "घुटनेदर्द": "knee_pain",
+        "दांतदर्द": "toothache",
+        "कानदर्द": "ear_pain",
+        "गलेदर्द": "sore_throat",
+    }
+    matched_ids = {e["id"] for _, e, _ in scored}
+    for phr, target_id in phrase_aliases.items():
+        if phr in query_norm and target_id in by_id and target_id not in matched_ids:
+            scored.append((92.0, by_id[target_id], [phr]))
+            matched_ids.add(target_id)
+
+    # Also check voice-typo token aliases even if another symptom already matched
+    q_tokens = query_norm.split()
+    for tok in q_tokens:
+        mapped_id = typo_aliases.get(tok)
+        if mapped_id and mapped_id in by_id and mapped_id not in matched_ids:
+            scored.append((86.0, by_id[mapped_id], [tok]))
+            matched_ids.add(mapped_id)
 
     if scored:
-        scored.sort(key=lambda x: x[0], reverse=True)
-        best_score, entry, kws = scored[0]
+        # Deduplicate keeping highest score per symptom ID
+        best_by_id: dict[str, tuple[float, dict[str, Any], list[str]]] = {}
+        for item in scored:
+            sid = item[1]["id"]
+            if sid not in best_by_id or item[0] > best_by_id[sid][0]:
+                best_by_id[sid] = item
+        unique_scored = sorted(best_by_id.values(), key=lambda x: x[0], reverse=True)
+        best_score, entry, kws = unique_scored[0]
         spec = entry["recommended_specialty"]
-        # Collect secondary matched symptom IDs for transparency
-        secondary_ids = list({e["id"] for _, e, _ in scored[1:] if e["id"] != entry["id"]})[:3]
+
+        # Collect unique ordered specialties across all matched symptoms
+        matched_specialties: list[str] = []
+        matched_symptoms: list[dict[str, Any]] = []
+        all_kws: list[str] = []
+        for sc_i, e_i, kws_i in unique_scored[:4]:
+            sp_i = e_i["recommended_specialty"]
+            if sp_i not in matched_specialties:
+                matched_specialties.append(sp_i)
+            for kw in kws_i:
+                if kw not in all_kws:
+                    all_kws.append(kw)
+            matched_symptoms.append(
+                {
+                    "id": e_i["id"],
+                    "specialty": sp_i,
+                    "hospital_search_specialty": HOSPITAL_SPECIALTY_BRIDGE.get(sp_i, sp_i),
+                    "match_score": round(min(sc_i, 100.0), 1),
+                    "matched_keywords": kws_i,
+                    "safe_home_remedy": e_i["safe_home_remedy_hi"] if lang == "hi" else e_i["safe_home_remedy_en"],
+                    "red_flag_warning": e_i["red_flag_warning_hi"] if lang == "hi" else e_i["red_flag_warning_en"],
+                }
+            )
+
+        # Put primary non-general specialty first when combining a specialist + General Medicine
+        # (so e.g. stomach_pain + fever lists Gastroenterology + General Medicine)
+        ordered_specs = list(matched_specialties)
+        if len(ordered_specs) > 1 and ordered_specs[0] == "General Medicine":
+            non_gen = [s for s in ordered_specs if s != "General Medicine"]
+            if non_gen:
+                ordered_specs = non_gen + ["General Medicine"]
+                spec = ordered_specs[0]
+
+        secondary_ids = [e["id"] for _, e, _ in unique_scored[1:]][:3]
+        combined_remedy = (
+            entry["safe_home_remedy_hi"] if lang == "hi" else entry["safe_home_remedy_en"]
+        )
+        combined_red_flag = (
+            entry["red_flag_warning_hi"] if lang == "hi" else entry["red_flag_warning_en"]
+        )
+        if len(matched_symptoms) >= 2:
+            distinct_remedies: list[str] = []
+            for ms in matched_symptoms[:2]:
+                rem = (ms.get("safe_home_remedy") or "").strip()
+                if rem and rem not in distinct_remedies:
+                    distinct_remedies.append(rem)
+            if distinct_remedies:
+                combined_remedy = " ".join(distinct_remedies)
+
         return {
             "routing_status": "matched",
             "lang": lang,
             "matched_id": entry["id"],
             "secondary_matches": secondary_ids,
-            "matched_keywords": kws,
+            "matched_specialties": ordered_specs,
+            "matched_symptoms": matched_symptoms,
+            "matched_keywords": all_kws[:6],
             "match_score": round(min(best_score, 100.0), 1),
             "is_emergency_red_flag": False,
             "recommended_specialty": spec,
             "hospital_search_specialty": HOSPITAL_SPECIALTY_BRIDGE.get(spec, spec),
-            "safe_home_remedy": entry["safe_home_remedy_hi"] if lang == "hi" else entry["safe_home_remedy_en"],
-            "red_flag_warning": entry["red_flag_warning_hi"] if lang == "hi" else entry["red_flag_warning_en"],
+            "safe_home_remedy": combined_remedy,
+            "red_flag_warning": combined_red_flag,
             "emergency_helpline": "108",
             "action_hint": "compare_hospitals",
             "disclaimer": disclaimer,

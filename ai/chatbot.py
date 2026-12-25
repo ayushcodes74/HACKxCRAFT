@@ -18,7 +18,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ai.cost_predictor import predict_cost
-from ai.data_loader import haversine_km, load_ambulances, load_hospitals, load_insurance_rules, rank_hospitals
+from ai.data_loader import (
+    haversine_km,
+    load_ambulances,
+    load_blood_banks,
+    load_diagnostic_labs,
+    load_hospitals,
+    load_insurance_rules,
+    load_jan_aushadhi_stores,
+    rank_hospitals,
+)
 from ai.llm_client import LLMClient
 from ai.policy_calculator import (
     compare_hospitals_with_policies,
@@ -38,9 +47,148 @@ _POLICY_TRIGGER_RE = re.compile(
     re.IGNORECASE,
 )
 _MAP_TRIGGER_RE = re.compile(
-    r"\b(map|nearby|near me|closest|nearest|location|directions|route|distance|blood bank|ambulance|jan aushadhi|diagnostic lab|lab near)\b|नज़दीक|पास में|नक्शा|लोकेशन|ब्लड बैंक|एम्बुलेंस|जन औषधि",
+    r"\b(map|nearby|near me|closest|nearest|location|directions|route|distance|blood bank|ambulance|jan aushadhi|diagnostic lab|lab near)\b|नज़दीक|आसपास|पास में|नक्शा|लोकेशन|ब्लड\s*बैंक|ए[ंम]्?बुलेंस|ऐ[ंम]्?बुलेंस|जन\s*औषधि",
     re.IGNORECASE,
 )
+_AMBULANCE_DIR_RE = re.compile(
+    r"\b(ambulances?|ambulence|108|102)\b|ए[ंम]्?बुलेंस|ऐ[ंम]्?बुलेंस",
+    re.IGNORECASE,
+)
+_BLOOD_BANK_DIR_RE = re.compile(
+    r"\b(blood\s*banks?|blood\s*cent(?:er|re)s?)\b|ब्लड\s*बैंक|रक्त\s*(?:कोष|बैंक|केंद्र)",
+    re.IGNORECASE,
+)
+_LAB_DIR_RE = re.compile(
+    r"\b(diagnostic\s*labs?|pathology\s*labs?|nearby\s*labs?|lab\s*near|\blabs?\b)\b|डायग्नोस्टिक|पैथोलॉजी|लैब|जांच\s*केंद्र",
+    re.IGNORECASE,
+)
+_STORE_DIR_RE = re.compile(
+    r"\b(jan\s*aushadhi|pmbjp|kendra|generic\s+(?:medicine\s+)?stores?|medical\s+stores?)\b|जन\s*औषधि|जेनेरिक\s*(?:दवा|स्टोर)|मेडिकल\s*स्टोर",
+    re.IGNORECASE,
+)
+
+
+def _enrich_directory_items(
+    raw_items: list[dict[str, Any]],
+    *,
+    lat: float | None,
+    lng: float | None,
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    enriched: list[dict[str, Any]] = []
+    for item in raw_items:
+        i_lat = item.get("latitude")
+        i_lng = item.get("longitude")
+        dist = (
+            haversine_km(lat, lng, i_lat, i_lng)
+            if (lat is not None and lng is not None and i_lat is not None and i_lng is not None)
+            else None
+        )
+        phone = (item.get("phone") or "").strip()
+        tel_link = f"tel:{re.sub(r'[^+0-9]', '', phone)}" if re.search(r"\d", phone) else None
+        maps_url = (
+            f"https://www.google.com/maps/search/?api=1&query={i_lat},{i_lng}"
+            if (i_lat is not None and i_lng is not None)
+            else None
+        )
+        enriched.append(
+            {
+                **item,
+                "distance_km": dist,
+                "distance_method": "haversine_straight_line" if dist is not None else None,
+                "tel_link": tel_link,
+                "maps_url": maps_url,
+            }
+        )
+    if lat is not None and lng is not None:
+        enriched.sort(key=lambda x: x["distance_km"] if x["distance_km"] is not None else 9999.0)
+    return enriched[:limit]
+
+
+def _build_directory_response(
+    *,
+    directory_type: str,
+    lang: str,
+    sym: dict[str, Any],
+    myth: dict[str, Any],
+    lat: float | None,
+    lng: float | None,
+    disclaimer: str,
+) -> dict[str, Any]:
+    if directory_type == "ambulances":
+        items = _enrich_directory_items(load_ambulances(), lat=lat, lng=lng, limit=8)
+        if lang == "hi":
+            reply = f"भोपाल की {len(items)} एम्बुलेंस सेवाएं नीचे मैप और सूची में दिखाई गई हैं (अनुमानित सीधी दूरी)। तुरंत आपात स्थिति के लिए सीधे **108** पर कॉल करें।"
+        elif lang == "hinglish":
+            reply = f"Bhopal ki {len(items)} ambulance services neeche map aur list me hain (approx straight-line distance). Urgent emergency ke liye seedha **108** par call karein."
+        else:
+            reply = f"Showing {len(items)} ambulance services in Bhopal below on the map and list (approximate straight-line distance). For an active emergency, call **108** immediately."
+        action_links = [{"label": "Call 108", "route": "tel:108"}, {"label": "Open Emergency Tab", "route": "/emergency"}]
+    elif directory_type == "blood_banks":
+        items = _enrich_directory_items(load_blood_banks(), lat=lat, lng=lng, limit=8)
+        if lang == "hi":
+            reply = f"भोपाल के {len(items)} ब्लड बैंक नीचे मैप और सूची में हैं। कृपया कॉल करके वर्तमान उपलब्धता की पुष्टि करें (लाइव स्टॉक जुड़ा नहीं है)।"
+        elif lang == "hinglish":
+            reply = f"Bhopal ke {len(items)} blood banks neeche map aur list me hain. Live inventory connected nahi hai — jaane se pehle call karke confirm karein."
+        else:
+            reply = f"Showing {len(items)} blood banks in Bhopal below. Live blood inventory is not connected — please call ahead to confirm availability."
+        action_links = [{"label": "Open Emergency Tab", "route": "/emergency"}]
+    elif directory_type == "labs":
+        items = _enrich_directory_items(load_diagnostic_labs(), lat=lat, lng=lng, limit=8)
+        if lang == "hi":
+            reply = f"भोपाल के {len(items)} डायग्नोस्टिक लैब नीचे मैप और सूची में हैं।"
+        elif lang == "hinglish":
+            reply = f"Bhopal ke {len(items)} diagnostic labs neeche map aur list me hain — rate aur home collection ke liye check karein."
+        else:
+            reply = f"Showing {len(items)} diagnostic labs in Bhopal below on the map and list."
+        action_links = [{"label": "Open Diagnostic Labs", "route": "/labs"}]
+    else:
+        items = _enrich_directory_items(load_jan_aushadhi_stores(), lat=lat, lng=lng, limit=8)
+        if lang == "hi":
+            reply = f"भोपाल के {len(items)} जन औषधि केंद्र नीचे मैप और सूची में हैं। स्टॉक की पुष्टि के लिए केंद्र पर कॉल करें।"
+        elif lang == "hinglish":
+            reply = f"Bhopal ke {len(items)} Jan Aushadhi Kendras neeche map aur list me hain. Live stock confirm karne ke liye store par call karein."
+        else:
+            reply = f"Showing {len(items)} Jan Aushadhi Kendras in Bhopal below. Call the store directly to confirm stock availability."
+        action_links = [{"label": "Open Meds & OCR", "route": "/ocr"}]
+
+    clean_sym = {
+        **sym,
+        "recommended_specialty": None,
+        "hospital_search_specialty": None,
+        "matched_specialties": [],
+    }
+    return {
+        "reply_text": reply,
+        "lang": lang,
+        "is_emergency": False,
+        "emergency_helpline": "108",
+        "directory_type": directory_type,
+        "directory_items": items,
+        "ambulances": items if directory_type == "ambulances" else [],
+        "blood_banks": items if directory_type == "blood_banks" else [],
+        "diagnostic_labs": items if directory_type == "labs" else [],
+        "jan_aushadhi_stores": items if directory_type == "stores" else [],
+        "symptom_routing": clean_sym,
+        "myth_warning": myth if myth["flagged"] else None,
+        "suggested_hospitals": [],
+        "hospital_comparison": None,
+        "coverage_summary": None,
+        "journey_steps": [],
+        "action_links": action_links,
+        "plan_update_payload": None,
+        "display_sections": {
+            "show_coverage": False,
+            "show_cost_comparison": False,
+            "show_hospital_comparison": False,
+            "show_hospitals": False,
+            "show_map": True,
+            "show_journey": False,
+        },
+        "llm_engine": "deterministic_directory_lookup",
+        "llm_status_note": None,
+        "disclaimer": disclaimer,
+    }
 _GREETING_RE = re.compile(
     r"^\s*(hi+|hello+|helo+|hlo+|hey+|namaste|namaskar|pranam|salaam|good\s+(?:morning|afternoon|evening|night)|kaise\s+ho|kya\s+haal(?:\s+hai)?|thanks?|thank\s+you|shukriya|dhanyavaad|ok+|okay|bye|नमस्ते|नमस्कार|प्रणाम|धन्यवाद|शुक्रिया|कैसे\s+हो)\s*[!.?।]*\s*$",
     re.IGNORECASE,
@@ -412,6 +560,50 @@ def handle_chat(
             llm_engine="deterministic_emergency_guard",
             disclaimer=disclaimer,
         )
+
+    # 3b. Direct directory lookup short-circuit (ambulances / blood banks / labs / Jan Aushadhi)
+    # Never let Groq hijack these into General Medicine hospitals + cost comparisons!
+    if sym["routing_status"] != "matched" and not myth["flagged"]:
+        if _AMBULANCE_DIR_RE.search(message or ""):
+            return _build_directory_response(
+                directory_type="ambulances",
+                lang=response_lang,
+                sym=sym,
+                myth=myth,
+                lat=lat,
+                lng=lng,
+                disclaimer=disclaimer,
+            )
+        if _BLOOD_BANK_DIR_RE.search(message or ""):
+            return _build_directory_response(
+                directory_type="blood_banks",
+                lang=response_lang,
+                sym=sym,
+                myth=myth,
+                lat=lat,
+                lng=lng,
+                disclaimer=disclaimer,
+            )
+        if _STORE_DIR_RE.search(message or ""):
+            return _build_directory_response(
+                directory_type="stores",
+                lang=response_lang,
+                sym=sym,
+                myth=myth,
+                lat=lat,
+                lng=lng,
+                disclaimer=disclaimer,
+            )
+        if _LAB_DIR_RE.search(message or ""):
+            return _build_directory_response(
+                directory_type="labs",
+                lang=response_lang,
+                sym=sym,
+                myth=myth,
+                lat=lat,
+                lng=lng,
+                disclaimer=disclaimer,
+            )
 
     # 4. Infer treatment type, room tier, and active single/multiple policies (with active-chat carryover)
     is_followup_turn = bool(active_history) and not bool(_GREETING_RE.match(message or "")) and bool(

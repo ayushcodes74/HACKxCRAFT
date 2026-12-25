@@ -403,9 +403,141 @@ def calculate_multi_policy_oop(
     }
 
 
+def _round_10(value: float) -> int:
+    return int(round(max(0.0, value) / 10.0) * 10)
+
+
+def estimate_multi_specialty_cost(
+    *,
+    city_tier: str | int | None = "tier_2",
+    hospital_category: str | None = "private",
+    specialty: str | None = "General Medicine",
+    specialties: list[str] | None = None,
+    treatment_type: str = "consultation",
+    room_category: str = "opd",
+    stay_days: int | None = None,
+    num_tests: int | None = None,
+    include_addons: bool = True,
+) -> dict[str, Any]:
+    """Estimate gross cost for 1 or multiple specialties visited at the same hospital.
+
+    For 2+ distinct specialties, combines:
+    - Primary specialty: 100% of base, diagnostics, medicines, and follow-up.
+    - Each additional specialty: 100% base (extra specialist consult/procedure),
+      50% diagnostics (shared lab/workup), 100% medicines, and 0% follow-up for OPD
+      (50% for IPD/surgery).
+    """
+    unique_specs: list[str] = []
+    for sp in list(specialties or []) + ([specialty] if specialty else []):
+        cleaned = str(sp or "").strip()
+        if cleaned and cleaned.lower() not in {x.lower() for x in unique_specs}:
+            unique_specs.append(cleaned)
+    if not unique_specs:
+        unique_specs = ["General Medicine"]
+
+    if len(unique_specs) == 1:
+        return predict_cost(
+            city_tier=city_tier,
+            hospital_category=hospital_category,
+            specialty=unique_specs[0],
+            treatment_type=treatment_type,
+            room_category=room_category,
+            stay_days=stay_days,
+            num_tests=num_tests,
+            include_addons=include_addons,
+        )
+
+    tx_clean = (treatment_type or "consultation").strip().lower()
+    is_opd = tx_clean in _OPD_TYPES
+
+    per_spec: list[dict[str, Any]] = []
+    base_total = 0.0
+    diag_total = 0.0
+    meds_total = 0.0
+    fu_total = 0.0
+    low_total = 0.0
+    high_total = 0.0
+    primary = None
+
+    for idx, sp in enumerate(unique_specs):
+        est = predict_cost(
+            city_tier=city_tier,
+            hospital_category=hospital_category,
+            specialty=sp,
+            treatment_type=tx_clean,
+            room_category=room_category,
+            stay_days=stay_days,
+            num_tests=num_tests,
+            include_addons=include_addons,
+        )
+        if primary is None:
+            primary = est
+        bd = est.get("breakdown") or {}
+        if idx == 0:
+            add_base = float(bd.get("base_treatment_inr") or est["expected_inr"])
+            add_diag = float(bd.get("diagnostics_inr") or 0.0)
+            add_meds = float(bd.get("medicines_inr") or 0.0)
+            add_fu = float(bd.get("followup_inr") or 0.0)
+        else:
+            add_base = float(bd.get("base_treatment_inr") or est["expected_inr"])
+            add_diag = float(bd.get("diagnostics_inr") or 0.0) * 0.50
+            add_meds = float(bd.get("medicines_inr") or 0.0)
+            add_fu = 0.0 if is_opd else float(bd.get("followup_inr") or 0.0) * 0.50
+
+        added_exp = add_base + add_diag + add_meds + add_fu
+        ratio = (added_exp / est["expected_inr"]) if est["expected_inr"] > 0 else 1.0
+        base_total += add_base
+        diag_total += add_diag
+        meds_total += add_meds
+        fu_total += add_fu
+        low_total += float(est["low_inr"]) * ratio
+        high_total += float(est["high_inr"]) * ratio
+
+        per_spec.append(
+            {
+                "specialty": sp,
+                "standalone_expected_inr": est["expected_inr"],
+                "counted_expected_inr": _round_10(added_exp),
+                "low_inr": est["low_inr"],
+                "high_inr": est["high_inr"],
+                "breakdown": est.get("breakdown"),
+                "role": "primary" if idx == 0 else "secondary_same_hospital",
+            }
+        )
+
+    assert primary is not None
+    expected_total = _round_10(base_total + diag_total + meds_total + fu_total)
+    low_int = min(_round_10(low_total), expected_total)
+    high_int = max(_round_10(high_total), expected_total)
+    spec_label = " + ".join(unique_specs)
+    return {
+        **primary,
+        "specialty": spec_label,
+        "specialties_included": unique_specs,
+        "multi_specialty": True,
+        "cost_method": "combined_same_hospital_estimate",
+        "low_inr": low_int,
+        "expected_inr": expected_total,
+        "high_inr": high_int,
+        "breakdown": {
+            "base_treatment_inr": int(round(base_total)),
+            "diagnostics_inr": int(round(diag_total)),
+            "medicines_inr": int(round(meds_total)),
+            "followup_inr": int(round(fu_total)),
+        },
+        "per_specialty_estimates": per_spec,
+        "disclaimer": (
+            f"Combined indicative estimate at one hospital for {spec_label} "
+            "(full primary estimate + additional specialist fee, medicines, and 50% shared diagnostics). "
+            "NOT an official hospital quote."
+        ),
+    }
+
+
 def compare_hospitals_with_policies(
     *,
     specialty: str = "General Medicine",
+    specialties: list[str] | None = None,
     treatment_type: str = "surgery",
     room_category: str = "semi_private",
     city_tier: str = "tier_2",
@@ -421,12 +553,42 @@ def compare_hospitals_with_policies(
 ) -> dict[str, Any]:
     """Compare hospitals side-by-side: features vs gross cost vs post-policy net OOP."""
     all_hospitals = load_hospitals()
-    spec_low = (specialty or "").strip().lower()
+    req_specs: list[str] = []
+    for sp in list(specialties or []) + ([specialty] if specialty else []):
+        cleaned = str(sp or "").strip()
+        if cleaned and cleaned.lower() not in {x.lower() for x in req_specs}:
+            req_specs.append(cleaned)
+    if not req_specs:
+        req_specs = ["General Medicine"]
+    primary_spec = req_specs[0]
+    spec_low = primary_spec.lower()
     specialty_fallback_used = False
+    all_specialties_matched = True
+    matching_mode = "single" if len(req_specs) == 1 else "strict_all"
 
     if hospital_ids:
         id_set = {str(h).strip() for h in hospital_ids if h}
         candidates = [h for h in all_hospitals if h["hospital_id"] in id_set]
+    elif len(req_specs) >= 2:
+        strict = [
+            h for h in all_hospitals if all(hospital_matches_specialty(h, sp) for sp in req_specs)
+        ]
+        if strict:
+            candidates = strict
+        else:
+            all_specialties_matched = False
+            specialty_fallback_used = True
+            matching_mode = "partial_fallback"
+            scored_partial = [
+                (sum(1 for sp in req_specs if hospital_matches_specialty(h, sp)), h)
+                for h in all_hospitals
+            ]
+            max_cov = max((cnt for cnt, _ in scored_partial), default=0)
+            candidates = (
+                [h for cnt, h in scored_partial if cnt == max_cov and cnt > 0]
+                if max_cov > 0
+                else list(all_hospitals)
+            )
     elif spec_low in {"emergency", "emergency medicine"}:
         candidates = [h for h in all_hospitals if h.get("emergency_available") is True]
         if not candidates:
@@ -435,7 +597,7 @@ def compare_hospitals_with_policies(
     else:
         candidates = [
             h for h in all_hospitals
-            if not specialty or hospital_matches_specialty(h, specialty)
+            if hospital_matches_specialty(h, primary_spec)
         ]
         if not candidates:
             candidates = list(all_hospitals)
@@ -451,10 +613,11 @@ def compare_hospitals_with_policies(
     for h in candidates:
         cat = str(h.get("category") or "private").lower()
         if cat not in cost_cache:
-            cost_cache[cat] = predict_cost(
+            cost_cache[cat] = estimate_multi_specialty_cost(
                 city_tier=city_tier or "tier_2",
                 hospital_category=cat,
-                specialty=specialty or "General Medicine",
+                specialty=primary_spec,
+                specialties=req_specs,
                 treatment_type=tx_clean,
                 room_category=room_clean,
                 stay_days=stay_days,
@@ -467,11 +630,13 @@ def compare_hospitals_with_policies(
             gross_low_inr=gross["low_inr"],
             gross_high_inr=gross["high_inr"],
             selected_plan_ids=plan_ids,
-            specialty=specialty,
+            specialty=primary_spec,
             treatment_type=tx_clean,
             room_category=room_clean,
             hospital_cashless_schemes=h.get("cashless_schemes", []),
         )
+        matched_for_h = [sp for sp in req_specs if hospital_matches_specialty(h, sp)]
+        missing_for_h = [sp for sp in req_specs if not hospital_matches_specialty(h, sp)]
         dist = (
             haversine_km(lat, lng, h["latitude"], h["longitude"])
             if (lat is not None and lng is not None and h.get("latitude") is not None and h.get("longitude") is not None)
@@ -497,11 +662,16 @@ def compare_hospitals_with_policies(
                 "emergency_available": h.get("emergency_available"),
                 "abdm_enabled": h.get("abdm_enabled"),
                 "specialties": h.get("specialties", []),
+                "matched_specialties": matched_for_h,
+                "missing_specialties": missing_for_h,
+                "all_specialties_matched": not missing_for_h,
                 "facilities": h.get("facilities", []),
                 "room_tiers": h.get("room_tiers", []),
                 "cashless_schemes": h.get("cashless_schemes", []),
                 "features_count": len(h.get("facilities", [])) + (2 if h.get("emergency_available") else 0) + (1 if h.get("abdm_enabled") else 0),
                 "breakdown": gross.get("breakdown"),
+                "per_specialty_estimates": gross.get("per_specialty_estimates"),
+                "multi_specialty": len(req_specs) >= 2,
                 "confidence_level": gross.get("confidence_level"),
                 "confidence_score": gross.get("confidence_score"),
                 "data_source": gross.get("data_source"),
@@ -513,21 +683,29 @@ def compare_hospitals_with_policies(
         )
 
     if preference == "nearest":
-        items.sort(key=lambda x: (x["distance_km"] if x["distance_km"] is not None else 9999.0, x["net_expected_inr"]))
+        items.sort(key=lambda x: (-len(x["matched_specialties"]), x["distance_km"] if x["distance_km"] is not None else 9999.0, x["net_expected_inr"]))
     elif preference == "best_facilities":
-        items.sort(key=lambda x: (-x["features_count"], -(x["rating"] or 0.0), x["net_expected_inr"]))
+        items.sort(key=lambda x: (-len(x["matched_specialties"]), -x["features_count"], -(x["rating"] or 0.0), x["net_expected_inr"]))
     elif preference == "lowest_gross_cost":
-        items.sort(key=lambda x: (x["gross_expected_inr"], x["distance_km"] if x["distance_km"] is not None else 9999.0))
+        items.sort(key=lambda x: (-len(x["matched_specialties"]), x["gross_expected_inr"], x["distance_km"] if x["distance_km"] is not None else 9999.0))
     else:
-        items.sort(key=lambda x: (x["net_expected_inr"], -x["features_count"], x["distance_km"] if x["distance_km"] is not None else 9999.0))
+        items.sort(key=lambda x: (-len(x["matched_specialties"]), x["net_expected_inr"], -x["features_count"], x["distance_km"] if x["distance_km"] is not None else 9999.0))
 
     items = items[:limit]
     rules_by_id = {r["plan_id"]: r["plan_name"] for r in load_insurance_rules()}
     selected_clean = [pid for pid in (plan_ids or []) if pid in rules_by_id]
 
     return {
-        "specialty": specialty or "General Medicine",
+        "specialty": primary_spec,
+        "specialties": req_specs,
+        "matching_mode": matching_mode,
+        "all_specialties_matched": all_specialties_matched,
         "specialty_fallback_used": specialty_fallback_used,
+        "multi_specialty_note": (
+            f"Combined same-hospital estimate for {' + '.join(req_specs)} (primary estimate + additional specialist fee, medicines, and 50% shared diagnostics)."
+            if len(req_specs) >= 2
+            else None
+        ),
         "treatment_type": tx_clean,
         "room_category": room_clean,
         "city_tier": city_tier or "tier_2",

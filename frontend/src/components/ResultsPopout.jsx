@@ -8,6 +8,13 @@ import {
   sanitizeTelHref,
 } from "../api/client";
 import { getHospitalImage } from "../state/healthStore";
+import {
+  INCOMPLETE_FRAGMENT_SET as _INCOMPLETE_FRAGMENT_SET,
+  TRAILING_CONNECTOR_RE as _TRAILING_CONNECTOR_RE,
+  getSpeechLang,
+  mergeSpeechResults,
+  normSpeech,
+} from "../lib/speech";
 import FacilityMap from "./FacilityMap";
 
 const POPOUT_POLICIES = [
@@ -52,13 +59,6 @@ const LANG_DISPLAY_LABEL = {
   en: "English",
   hi: "हिंदी",
 };
-
-const _TRAILING_CONNECTOR_RE = /\b(i|i\s+have|i\s+am|i'm|my|me|the|a|an|and|or|with|for|to|in|of|at|on|from|since|very|feeling|mujhe|mera|meri|mere|maine|hum|aur|ya|mein|se|ko|ka|ki|ke|hai|ho|raha|rahi|bahut)\s*$/i;
-
-const _INCOMPLETE_FRAGMENT_SET = new Set([
-  "i", "i have", "i am", "im", "i'm", "my", "me", "the", "a", "an", "and", "or",
-  "um", "uh", "hmm", "hm", "err", "mujhe", "mera", "meri", "mere", "maine",
-]);
 
 const _POLICY_QUERY_RE = /\b(ayushman|pm-?jay|pmjay|cghs|lic|bhel|policybazaar|policy|insurance|cover|covered|coverage|cashless|bima)\b|बीमा|आयुष्मान|कवर|पॉलिसी/i;
 const _MAP_QUERY_RE = /\b(map|nearby|near me|closest|nearest|location|directions|route|distance|blood bank|ambulance|jan aushadhi|diagnostic lab|lab near)\b|नज़दीक|पास में|नक्शा|लोकेशन|ब्लड बैंक|एम्बुलेंस|जन औषधि/i;
@@ -105,67 +105,18 @@ function MicSvg({ size = 16 }) {
   );
 }
 
-function getSpeechLang(mode) {
-  if (mode === "hi") return "hi-IN";
-  return "en-IN";
-}
-
-function normSpeech(text) {
-  return String(text || "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\s]+/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function mergeTranscriptPair(prev, next) {
-  const a = String(prev || "").trim();
-  const b = String(next || "").trim();
-  if (!a) return b;
-  if (!b) return a;
-  const na = normSpeech(a);
-  const nb = normSpeech(b);
-  if (!nb || na === nb) return a;
-  if (nb.startsWith(na)) return b;
-  if (na.startsWith(nb)) return a;
-  const aWords = a.split(/\s+/);
-  const bWords = b.split(/\s+/);
-  const maxOverlap = Math.min(aWords.length, bWords.length);
-  for (let k = maxOverlap; k >= 1; k -= 1) {
-    const tail = normSpeech(aWords.slice(-k).join(" "));
-    const head = normSpeech(bWords.slice(0, k).join(" "));
-    if (tail && tail === head) {
-      return [...aWords, ...bWords.slice(k)].join(" ");
-    }
-  }
-  return `${a} ${b}`;
-}
-
-function mergeSpeechResults(results) {
-  let finalText = "";
-  let interimText = "";
-  for (let i = 0; i < results.length; i += 1) {
-    const res = results[i];
-    const chunk = String(res?.[0]?.transcript || "").trim();
-    if (!chunk) continue;
-    if (res.isFinal) {
-      finalText = mergeTranscriptPair(finalText, chunk);
-    } else {
-      interimText = mergeTranscriptPair(interimText, chunk);
-    }
-  }
-  return mergeTranscriptPair(finalText, interimText).trim();
-}
-
 export default function ResultsPopout({
   open,
   query,
   result,
   loading,
   error,
+  preferredLang,
   coords,
   selectedMember,
   allMapData,
+  chatHistory = [],
+  onClearChat,
   onClose,
   onNewSearch,
   onJumpToHospital,
@@ -181,8 +132,16 @@ export default function ResultsPopout({
   const [hospCompare, setHospCompare] = useState(null);
   const [hospCmpLoading, setHospCmpLoading] = useState(false);
   const [guardCheck, setGuardCheck] = useState(null);
+  const [showAllMapPins, setShowAllMapPins] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
 
   const [langMode, setLangMode] = useState("hinglish"); // hinglish (default) | en | hi
+
+  useEffect(() => {
+    if (open && (preferredLang === "hinglish" || preferredLang === "hi" || preferredLang === "en")) {
+      setLangMode(preferredLang);
+    }
+  }, [open, preferredLang]);
   const [listening, setListening] = useState(false);
   const [interimText, setInterimText] = useState("");
   const [voiceError, setVoiceError] = useState("");
@@ -443,6 +402,17 @@ export default function ResultsPopout({
     result?.symptom_routing?.recommended_specialty ||
     result?.suggested_hospitals?.[0]?.specialties?.[0] ||
     "General Medicine";
+  const requiredSpecialties =
+    Array.isArray(result?.symptom_routing?.matched_specialties) &&
+    result.symptom_routing.matched_specialties.length > 0
+      ? result.symptom_routing.matched_specialties
+      : [specialty];
+  const requiredSpecialtiesKey = requiredSpecialties.join("|");
+  const isMultiSpecialty = requiredSpecialties.length >= 2;
+  const specialtyDisplay = requiredSpecialties.join(" + ");
+  const allMultiMatched =
+    !isMultiSpecialty ||
+    result?.hospital_comparison?.all_specialties_matched !== false;
 
   const isSurgery = /surgery|operation|replacement|cataract|angioplasty|सर्जरी|ऑपरेशन/i.test(
     query || ""
@@ -480,12 +450,62 @@ export default function ResultsPopout({
         ? displayFlags.show_hospital_comparison
         : Boolean(result?.hospital_comparison?.hospitals?.length))
   );
+  useEffect(() => {
+    setShowAllMapPins(false);
+  }, [open, query]);
+
   const showMapSection = Boolean(
     result &&
       (displayFlags
         ? displayFlags.show_map
         : result.is_emergency || suggested.length > 0 || _MAP_QUERY_RE.test(query || ""))
   );
+
+  // Filter map pins strictly to what the user needs for this query (unless they toggle "Show All Pins")
+  const qText = query || "";
+  const mapWantsLabs = /\b(lab|labs|test|tests|blood\s*test|cbc|mri|ct\s*scan|x-?ray|ultrasound|scan|diagnostic|pathology|imaging|thyroid|lipid|hba1c|biopsy)\b|जांच|टेस्ट|लैब|एक्स-?रे|एमआरआई|सीटी\s*स्कैन/i.test(qText);
+  const mapWantsStores = /\b(medicine|medicines|med|meds|dawa|dawai|tablet|pill|syrup|generic|jan\s*aushadhi|kendra|pharmacy|chemist|store|shop)\b|दवा|दवाई|गोली|जेनेरिक|जन\s*औषधि|मेडिकल|स्टोर/i.test(qText);
+  const mapWantsBlood = /\b(blood\s*bank|blood\s*unit|plasma|platelet|transfusion|blood\s*donation)\b|ब्लड\s*बैंक|खून\s*चाहिए|रक्तदान/i.test(qText);
+  const mapWantsAmbulance = Boolean(
+    result?.is_emergency || /\b(ambulance|108|102|emergency|trauma|urgent)\b|एम्बुलेंस|आपातकाल|इमरजेंसी/i.test(qText)
+  );
+  const mapWantsHospitals =
+    suggested.length > 0 ||
+    Boolean(result?.is_emergency) ||
+    /\b(hospital|hospitals|doctor|clinic|opd|ward|icu|surgery)\b|अस्पताल|डॉक्टर/i.test(qText) ||
+    !(mapWantsLabs || mapWantsStores || mapWantsBlood || mapWantsAmbulance);
+
+  const focusedMapHospitals = showAllMapPins
+    ? allMapData?.hospitals || []
+    : mapWantsHospitals
+    ? suggested.length > 0
+      ? suggested
+      : result?.is_emergency
+      ? (allMapData?.hospitals || []).filter((h) => h.emergency_available)
+      : []
+    : [];
+  const focusedMapLabs = showAllMapPins || mapWantsLabs ? allMapData?.labs || [] : [];
+  const focusedMapStores = showAllMapPins || mapWantsStores ? allMapData?.stores || [] : [];
+  const focusedMapBloodBanks = showAllMapPins || mapWantsBlood ? allMapData?.bloodBanks || [] : [];
+  const focusedMapAmbulances = showAllMapPins || mapWantsAmbulance ? allMapData?.ambulances || [] : [];
+
+  const mapSummaryParts = [];
+  if (focusedMapHospitals.length > 0) {
+    mapSummaryParts.push(
+      showAllMapPins
+        ? `${focusedMapHospitals.length} hospitals`
+        : `${focusedMapHospitals.length} recommended ${focusedMapHospitals.length === 1 ? "hospital" : "hospitals"}`
+    );
+  }
+  if (focusedMapLabs.length > 0) mapSummaryParts.push(`${focusedMapLabs.length} labs`);
+  if (focusedMapStores.length > 0) mapSummaryParts.push(`${focusedMapStores.length} Jan Aushadhi stores`);
+  if (focusedMapBloodBanks.length > 0) mapSummaryParts.push(`${focusedMapBloodBanks.length} blood banks`);
+  if (focusedMapAmbulances.length > 0) mapSummaryParts.push(`${focusedMapAmbulances.length} ambulances`);
+  const mapSubtitle = showAllMapPins
+    ? "Showing all Bhopal pins (hospitals, labs, Jan Aushadhi shops, blood banks, and ambulances)."
+    : mapSummaryParts.length > 0
+    ? `Showing only ${mapSummaryParts.join(", ")} relevant to your query.`
+    : "No matching nearby pins for this query.";
 
   // Seed pop-out policy pills from server-detected comparison or linked member policies
   useEffect(() => {
@@ -513,6 +533,7 @@ export default function ResultsPopout({
     setHospCmpLoading(true);
     const payload = {
       specialty,
+      specialties: requiredSpecialties,
       treatment_type: txType,
       room_category: roomCat,
       plan_ids: selectedPolicies,
@@ -539,7 +560,7 @@ export default function ResultsPopout({
     return () => {
       cancelled = true;
     };
-  }, [open, showHospitalComparisonSection, result, specialty, txType, roomCat, selectedPolicies, coords?.enabled, coords?.lat, coords?.lng]);
+  }, [open, showHospitalComparisonSection, result, specialty, requiredSpecialtiesKey, txType, roomCat, selectedPolicies, coords?.enabled, coords?.lat, coords?.lng]);
 
   // Run live Myth & Bill Overcharge Guard (/api/ai/guard/check) on every non-empty chat query
   useEffect(() => {
@@ -585,6 +606,7 @@ export default function ResultsPopout({
             city_tier: "tier_2",
             hospital_category: cat,
             specialty,
+            specialties: requiredSpecialties,
             treatment_type: txType,
             room_category: roomCat,
             include_addons: true,
@@ -604,7 +626,7 @@ export default function ResultsPopout({
     return () => {
       cancelled = true;
     };
-  }, [open, showCostComparisonSection, result, specialty, txType, roomCat]);
+  }, [open, showCostComparisonSection, result, specialty, requiredSpecialtiesKey, txType, roomCat]);
 
   if (!open) return null;
 
@@ -712,19 +734,70 @@ export default function ResultsPopout({
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            className={`voice-pill ${speakReplies ? "active" : ""}`}
-            aria-pressed={speakReplies}
-            onClick={() => {
-              if (speakReplies) cancelSpeech();
-              setSpeakReplies((s) => !s);
-            }}
-            title={speakReplies ? "Spoken reply ON" : "Spoken reply OFF"}
-          >
-            {speakReplies ? "🔊 Voice Reply On" : "🔇 Voice Reply Off"}
-          </button>
+          <div className="popout-toolbar-group">
+            {chatHistory.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className={`voice-pill ${showHistory ? "active" : ""}`}
+                  aria-pressed={showHistory}
+                  onClick={() => setShowHistory((v) => !v)}
+                >
+                  History ({chatHistory.length})
+                </button>
+                <button
+                  type="button"
+                  className="voice-pill"
+                  onClick={() => {
+                    abortVoice();
+                    cancelSpeech();
+                    setShowHistory(false);
+                    setFollowUp("");
+                    setVoiceError("");
+                    onClearChat?.();
+                  }}
+                >
+                  + New Chat
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className={`voice-pill ${speakReplies ? "active" : ""}`}
+              aria-pressed={speakReplies}
+              onClick={() => {
+                if (speakReplies) cancelSpeech();
+                setSpeakReplies((s) => !s);
+              }}
+              title={speakReplies ? "Spoken reply ON" : "Spoken reply OFF"}
+            >
+              {speakReplies ? "🔊 Voice Reply On" : "🔇 Voice Reply Off"}
+            </button>
+          </div>
         </div>
+
+        {showHistory && chatHistory.length > 0 && (
+          <div className="popout-history-panel" aria-label="Active chat history">
+            <div className="popout-history-head">
+              <strong>Active Chat Context ({chatHistory.length} messages)</strong>
+              <span className="muted">Session-only · clears on New Chat or page reload</span>
+            </div>
+            <div className="popout-history-list">
+              {chatHistory.map((turn, idx) => (
+                <div
+                  key={turn.id || idx}
+                  className={`popout-history-item ${turn.role === "user" ? "is-user" : "is-bot"}`}
+                >
+                  <span className="popout-history-role">
+                    {turn.role === "user" ? "You" : "Arogya"}
+                    {turn.specialty ? ` · ${turn.specialty}` : ""}
+                  </span>
+                  <div className="popout-history-text">{turn.content}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="popout-body">
           {voiceError && (
@@ -844,7 +917,7 @@ export default function ResultsPopout({
                       (result.symptom_routing?.routing_status === "matched" ||
                         suggested.length > 0) && (
                         <span className="badge badge-ok">
-                          Specialty: {result.symptom_routing.recommended_specialty}
+                          {isMultiSpecialty ? "Specialties" : "Specialty"}: {specialtyDisplay}
                         </span>
                       )}
                     <span
@@ -1001,56 +1074,157 @@ export default function ResultsPopout({
               </section>
               )}
 
-              {/* COST COMPARISON ACROSS HOSPITAL CATEGORIES */}
-              {showCostComparisonSection && (compLoading || comparison.length > 0) && (
+              {/* INTERACTIVE MAP (top of results, filtered to only relevant pins by default) */}
+              {showMapSection && (
+              <section className="card" style={{ marginBottom: 16 }}>
+                <div className="card-header" style={{ marginBottom: 10 }}>
+                  <div>
+                    <h2>Nearby Map View</h2>
+                    <p className="muted">{mapSubtitle}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${showAllMapPins ? "btn-lime" : "btn-secondary"}`}
+                    onClick={() => setShowAllMapPins((v) => !v)}
+                  >
+                    {showAllMapPins ? "Relevant Only" : "Show All Pins"}
+                  </button>
+                </div>
+                <FacilityMap
+                  hospitals={focusedMapHospitals}
+                  labs={focusedMapLabs}
+                  stores={focusedMapStores}
+                  bloodBanks={focusedMapBloodBanks}
+                  ambulances={focusedMapAmbulances}
+                  coords={coords}
+                  highlightedHospitalId={suggested[0]?.hospital_id || null}
+                  height={270}
+                  compact
+                />
+              </section>
+              )}
+
+              {/* 1. RECOMMENDED HOSPITALS */}
+              {suggested.length > 0 && (
                 <section className="card" style={{ marginBottom: 16 }}>
                   <div className="card-header" style={{ marginBottom: 10 }}>
                     <div>
-                      <h2>Cost Comparison — {specialty}</h2>
+                      <h2>Recommended Hospitals ({suggested.length})</h2>
                       <p className="muted">
-                        Indicative ML gross pre-insurance comparison across hospital categories in Bhopal.
+                        {isMultiSpecialty
+                          ? allMultiMatched
+                            ? `Filtered strictly to hospitals covering all requested departments: ${specialtyDisplay}.`
+                            : `No single hospital in our demo list covers all of ${specialtyDisplay} — showing closest partial matches.`
+                          : "Ranked by distance, estimated cost, facilities, and scheme compatibility."}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        onClose();
-                        onNavigateTab("costs");
-                      }}
-                    >
-                      Open Cost Estimator →
-                    </button>
                   </div>
-                  {compLoading ? (
-                    <div className="muted">Comparing categories…</div>
-                  ) : (
-                    <div className="popout-cost-strip">
-                      {comparison.map((c) => (
-                        <div className="popout-cost-box" key={c.category}>
-                          <div className="label">{humanizeLabel(c.category)}</div>
-                          <div className="value">{formatInr(c.expected_inr)}</div>
-                          <div className="muted" style={{ fontSize: "0.75rem" }}>
-                            Range {formatInr(c.low_inr)} – {formatInr(c.high_inr)}
-                          </div>
-                          <div className="muted" style={{ fontSize: "0.72rem", marginTop: 3 }}>
-                            {humanizeLabel(c.txType)} · Base {formatInr(c.breakdown?.base_treatment_inr)}
-                          </div>
-                        </div>
-                      ))}
+                  {isMultiSpecialty && !allMultiMatched && (
+                    <div className="alert alert-warn" style={{ marginBottom: 10 }}>
+                      Check with individual hospitals before visiting — our 10-hospital Bhopal demo list does not have one single row listing both{" "}
+                      <strong>{specialtyDisplay}</strong>.
                     </div>
                   )}
+                  <div className="popout-hosp-grid">
+                    {suggested.map((h) => {
+                      const maps = h.maps_url || buildMapsUrl(h.latitude, h.longitude);
+                      const tel = sanitizeTelHref(h.phone);
+                      return (
+                        <article className="popout-hosp-card" key={h.hospital_id}>
+                          <img
+                            src={getHospitalImage(h)}
+                            alt={h.name}
+                            className="popout-hosp-img"
+                          />
+                          <div style={{ padding: 12, display: "flex", flexDirection: "column", gap: 6, flex: 1 }}>
+                            <div className="inline-meta" style={{ marginTop: 0 }}>
+                              <span className="badge badge-solid">{humanizeLabel(h.category)}</span>
+                              {h.distance_km != null && (
+                                <span className="badge">{h.distance_km} km</span>
+                              )}
+                              {h.expected_cost_inr != null && (
+                                <span className="badge badge-ok">~{formatInr(h.expected_cost_inr)}</span>
+                              )}
+                              {h.confidence_level && (
+                                <span className="badge badge-info">
+                                  Conf: {humanizeLabel(h.confidence_level)}
+                                </span>
+                              )}
+                              {isMultiSpecialty && (h.missing_specialties || []).length === 0 && (
+                                <span className="badge badge-ok">
+                                  Covers Both ({specialtyDisplay})
+                                </span>
+                              )}
+                              {isMultiSpecialty && (h.missing_specialties || []).length > 0 && (
+                                <span className="badge badge-warn">
+                                  Missing: {h.missing_specialties.join(", ")}
+                                </span>
+                              )}
+                            </div>
+                            <strong style={{ fontSize: "0.94rem", color: "var(--text)" }}>
+                              {h.name}
+                            </strong>
+                            {(() => {
+                              const reasons =
+                                result?.lang === "hi" && Array.isArray(h.why_recommended_hi) && h.why_recommended_hi.length > 0
+                                  ? h.why_recommended_hi
+                                  : h.why_recommended_en || [];
+                              return reasons.length > 0 ? (
+                                <ul className="muted" style={{ fontSize: "0.76rem", margin: "2px 0 0", paddingLeft: 16 }}>
+                                  {reasons.map((r, rIdx) => (
+                                    <li key={rIdx}>{r}</li>
+                                  ))}
+                                </ul>
+                              ) : null;
+                            })()}
+                            <div className="hosp-card-actions">
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => onAddHospitalPlan(h, specialty)}
+                              >
+                                + Add to Plan
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => {
+                                  onClose();
+                                  onJumpToHospital(h.hospital_id);
+                                }}
+                              >
+                                View
+                              </button>
+                              {maps && (
+                                <a className="btn btn-secondary btn-sm" href={maps} target="_blank" rel="noreferrer">
+                                  Map ↗
+                                </a>
+                              )}
+                              {tel && (
+                                <a className="btn btn-secondary btn-sm" href={tel}>
+                                  Call
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
                 </section>
               )}
 
-              {/* HOSPITAL FEATURES vs COST PLAN vs AFTER-POLICY COMPARISON */}
+              {/* 2. HOSPITALS: FEATURES vs. COST AFTER POLICIES */}
               {showHospitalComparisonSection && (
                 <section className="card" style={{ marginBottom: 16 }}>
                   <div className="card-header" style={{ marginBottom: 8 }}>
                     <div>
-                      <h2>Hospitals: Features vs. Cost After Policies ({specialty})</h2>
+                      <h2>Hospitals: Features vs. Cost After Policies ({specialtyDisplay})</h2>
                       <p className="muted">
-                        Toggle 1 or multiple policies below to recalculate estimated out-of-pocket cost live.
+                        {isMultiSpecialty
+                          ? hospCompare?.multi_specialty_note ||
+                            `Combined same-hospital estimate for ${specialtyDisplay}. Toggle policies to recalculate out-of-pocket cost.`
+                          : "Toggle 1 or multiple policies below to recalculate estimated out-of-pocket cost live."}
                       </p>
                     </div>
                     <button
@@ -1165,119 +1339,48 @@ export default function ResultsPopout({
                 </section>
               )}
 
-              {/* RANKED HOSPITALS */}
-              {suggested.length > 0 && (
+              {/* 3. COST COMPARISON ACROSS HOSPITAL CATEGORIES */}
+              {showCostComparisonSection && (compLoading || comparison.length > 0) && (
                 <section className="card" style={{ marginBottom: 16 }}>
                   <div className="card-header" style={{ marginBottom: 10 }}>
                     <div>
-                      <h2>Recommended Hospitals ({suggested.length})</h2>
+                      <h2>Cost Comparison — {specialtyDisplay}</h2>
                       <p className="muted">
-                        Ranked by distance, estimated cost, facilities, and scheme compatibility.
+                        {isMultiSpecialty
+                          ? `Combined indicative same-hospital estimate for ${specialtyDisplay} (primary estimate + extra specialist fee, meds & 50% shared diagnostics).`
+                          : "Indicative ML gross pre-insurance comparison across hospital categories in Bhopal."}
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        onClose();
+                        onNavigateTab("costs");
+                      }}
+                    >
+                      Open Cost Estimator →
+                    </button>
                   </div>
-                  <div className="popout-hosp-grid">
-                    {suggested.map((h) => {
-                      const maps = h.maps_url || buildMapsUrl(h.latitude, h.longitude);
-                      const tel = sanitizeTelHref(h.phone);
-                      return (
-                        <article className="popout-hosp-card" key={h.hospital_id}>
-                          <img
-                            src={getHospitalImage(h)}
-                            alt={h.name}
-                            className="popout-hosp-img"
-                          />
-                          <div style={{ padding: 12, display: "flex", flexDirection: "column", gap: 6, flex: 1 }}>
-                            <div className="inline-meta" style={{ marginTop: 0 }}>
-                              <span className="badge badge-solid">{humanizeLabel(h.category)}</span>
-                              {h.distance_km != null && (
-                                <span className="badge">{h.distance_km} km</span>
-                              )}
-                              {h.expected_cost_inr != null && (
-                                <span className="badge badge-ok">~{formatInr(h.expected_cost_inr)}</span>
-                              )}
-                              {h.confidence_level && (
-                                <span className="badge badge-info">
-                                  Conf: {humanizeLabel(h.confidence_level)}
-                                </span>
-                              )}
-                            </div>
-                            <strong style={{ fontSize: "0.94rem", color: "var(--text)" }}>
-                              {h.name}
-                            </strong>
-                            {(() => {
-                              const reasons =
-                                result?.lang === "hi" && Array.isArray(h.why_recommended_hi) && h.why_recommended_hi.length > 0
-                                  ? h.why_recommended_hi
-                                  : h.why_recommended_en || [];
-                              return reasons.length > 0 ? (
-                                <ul className="muted" style={{ fontSize: "0.76rem", margin: "2px 0 0", paddingLeft: 16 }}>
-                                  {reasons.map((r, rIdx) => (
-                                    <li key={rIdx}>{r}</li>
-                                  ))}
-                                </ul>
-                              ) : null;
-                            })()}
-                            <div className="hosp-card-actions">
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => onAddHospitalPlan(h, specialty)}
-                              >
-                                + Add to Plan
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => {
-                                  onClose();
-                                  onJumpToHospital(h.hospital_id);
-                                }}
-                              >
-                                View
-                              </button>
-                              {maps && (
-                                <a className="btn btn-secondary btn-sm" href={maps} target="_blank" rel="noreferrer">
-                                  Map ↗
-                                </a>
-                              )}
-                              {tel && (
-                                <a className="btn btn-secondary btn-sm" href={tel}>
-                                  Call
-                                </a>
-                              )}
-                            </div>
+                  {compLoading ? (
+                    <div className="muted">Comparing categories…</div>
+                  ) : (
+                    <div className="popout-cost-strip">
+                      {comparison.map((c) => (
+                        <div className="popout-cost-box" key={c.category}>
+                          <div className="label">{humanizeLabel(c.category)}</div>
+                          <div className="value">{formatInr(c.expected_inr)}</div>
+                          <div className="muted" style={{ fontSize: "0.75rem" }}>
+                            Range {formatInr(c.low_inr)} – {formatInr(c.high_inr)}
                           </div>
-                        </article>
-                      );
-                    })}
-                  </div>
+                          <div className="muted" style={{ fontSize: "0.72rem", marginTop: 3 }}>
+                            {humanizeLabel(c.txType)} · Base {formatInr(c.breakdown?.base_treatment_inr)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </section>
-              )}
-
-              {/* INTERACTIVE MAP (shown only when hospitals/emergency/location asked) */}
-              {showMapSection && (
-              <section className="card" style={{ marginBottom: 16 }}>
-                <div className="card-header" style={{ marginBottom: 10 }}>
-                  <div>
-                    <h2>Nearby Map View</h2>
-                    <p className="muted">
-                      Hover pins for hospitals, labs, Jan Aushadhi shops, blood banks, and ambulances.
-                    </p>
-                  </div>
-                </div>
-                <FacilityMap
-                  hospitals={suggested.length > 0 ? suggested : allMapData?.hospitals || []}
-                  labs={allMapData?.labs || []}
-                  stores={allMapData?.stores || []}
-                  bloodBanks={allMapData?.bloodBanks || []}
-                  ambulances={allMapData?.ambulances || []}
-                  coords={coords}
-                  highlightedHospitalId={suggested[0]?.hospital_id || null}
-                  height={270}
-                  compact
-                />
-              </section>
               )}
 
               {/* 5-STEP CARE JOURNEY */}

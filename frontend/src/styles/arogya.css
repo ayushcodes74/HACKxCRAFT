@@ -400,8 +400,7 @@ input:focus, select:focus, textarea:focus {
   margin-right: 2px;
 }
 
-button.btn,
-a.btn {
+button.btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -414,7 +413,6 @@ a.btn {
   cursor: pointer;
   font-family: inherit;
   white-space: nowrap;
-  text-decoration: none;
   transition: background 0.15s, border-color 0.15s;
 }
 
@@ -423,47 +421,37 @@ button.btn:disabled {
   cursor: not-allowed;
 }
 
-button.btn-primary,
-a.btn-primary {
+button.btn-primary {
   background: var(--primary);
   color: #fff;
 }
 
-button.btn-primary:hover:not(:disabled),
-a.btn-primary:hover {
+button.btn-primary:hover:not(:disabled) {
   background: var(--primary-dark);
-  color: #fff;
 }
 
-button.btn-secondary,
-a.btn-secondary {
+button.btn-secondary {
   background: var(--surface-alt);
   border-color: var(--border);
   color: var(--text);
 }
 
-button.btn-secondary:hover:not(:disabled),
-a.btn-secondary:hover {
+button.btn-secondary:hover:not(:disabled) {
   background: #e9ece0;
-  color: var(--text);
 }
 
-button.btn-lime,
-a.btn-lime {
+button.btn-lime {
   background: var(--lime);
   border-color: #c5d455;
   color: #043b27;
   font-weight: 700;
 }
 
-button.btn-lime:hover:not(:disabled),
-a.btn-lime:hover {
+button.btn-lime:hover:not(:disabled) {
   background: var(--lime-hover);
-  color: #043b27;
 }
 
-button.btn-sm,
-a.btn-sm {
+button.btn-sm {
   padding: 5px 10px;
   font-size: 0.79rem;
 }
